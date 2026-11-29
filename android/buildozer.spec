@@ -27,8 +27,9 @@ android.minapi = 24
 android.sdk_path =
 android.permissions = READ_EXTERNAL_STORAGE,WRITE_EXTERNAL_STORAGE
 
-# Logcat crash output is useful when a packaging job dies on a device.
+# Pin p4a so the cached toolchain stays valid between CI runs.
 p4a.branch = develop
+p4a.commit = 9562d1b4
 
 [buildozer]
 

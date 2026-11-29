@@ -60,6 +60,19 @@ Workflow di `.github/workflows/android.yml` menyiapkan Python 3.11, JDK 17,
 Android SDK 36 + build-tools 36, lalu menjalankan `prepare_build.py` dan
 `buildozer android debug`. NDK diunduh buildozer sendiri.
 
+Workflow meng-cache `~/.cache/pip`, download buildozer, checkout p4a, dan
+`other_builds/` (hasil kompilasi resep ~2 GB). Build pertama tetap lama;
+build berikutnya biasanya jauh lebih cepat. Cache dihapus otomatis oleh GitHub
+setelah 7 hari tidak dipakai, atau bisa dihapus manual:
+
+```bash
+gh cache delete --repo hidayat077/NSP-BOX-Plus --all
+```
+
+`p4a.commit` di-`pin` agar cache tidak berubah saat branch `develop` p4a bergerak.
+Kalau mengubah `buildozer.spec` atau `prepare_build.py`, kunci cache berubah dan
+toolchain akan dibangun ulang otomatis.
+
 Build lokal masih dimungkinkan (Linux + JDK 17 + SDK/NDK) lewat `./build.sh`,
 tapi bukan jalur yang dipakai CI.
 

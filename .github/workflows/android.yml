@@ -27,25 +27,46 @@ jobs:
           distribution: temurin
           java-version: '17'
 
-      - name: Set up Android SDK
-        uses: android-actions/setup-android@v4
+      - uses: android-actions/setup-android@v4
         with:
           packages: 'platform-tools platforms;android-36 build-tools;36.0.0'
 
+      - name: Cache pip
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/pip
+          key: ${{ runner.os }}-pip-buildozer-v1
+          restore-keys: ${{ runner.os }}-pip-
+
       - name: Install build tools
         run: python -m pip install buildozer 'cython<3'
+
+      # The compiled recipes (~2 GB uncompressed) are the expensive part.
+      # Cache only other_builds/packages + the p4a checkout; dists/ and app/
+      # are regenerated quickly on every run.
+      - name: Cache buildozer toolchain
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.buildozer
+            android/.buildozer/android/platform/python-for-android
+            android/.buildozer/android/platform/build-*/other_builds
+            android/.buildozer/android/platform/build-*/packages
+          key: >-
+            ${{ runner.os }}-buildozer-${{ hashFiles('android/buildozer.spec', 'android/prepare_build.py') }}-${{ github.sha }}
+          restore-keys: |
+            ${{ runner.os }}-buildozer-${{ hashFiles('android/buildozer.spec', 'android/prepare_build.py') }}-
+            ${{ runner.os }}-buildozer-
 
       - name: Prepare UI-free core
         working-directory: android
         run: python prepare_build.py
 
-      - name: Point buildozer at the runner SDK
-        working-directory: android
-        run: sed -i "s|^android.sdk_path = .*|android.sdk_path = $ANDROID_SDK_ROOT|" buildozer.spec
-
       - name: Build debug APK
         working-directory: android
-        run: buildozer -v android debug
+        run: |
+          export APP_ANDROID_SDK_PATH="$ANDROID_SDK_ROOT"
+          buildozer -v android debug
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
