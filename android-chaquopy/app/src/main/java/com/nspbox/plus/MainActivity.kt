@@ -99,9 +99,10 @@ class MainActivity : AppCompatActivity() {
         }
 
         if (uri.toString().contains("downloads")) {
-            contentResolver.query(uri, arrayOf(MediaStore.Downloads._DATA), null, null, null)?.use { cursor ->
+            val dataColumn = MediaStore.MediaColumns.DATA
+            contentResolver.query(uri, arrayOf(dataColumn), null, null, null)?.use { cursor ->
                 if (cursor.moveToFirst()) {
-                    val index = cursor.getColumnIndex(MediaStore.Downloads._DATA)
+                    val index = cursor.getColumnIndex(dataColumn)
                     if (index >= 0) return cursor.getString(index)
                 }
             }
