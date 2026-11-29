@@ -505,6 +505,7 @@ class NczSource(Source):
                 spool_dir = tempfile.tempdir
             elif spool_dir and not os.path.isdir(spool_dir):
                 spool_dir = None
+            print('NSPBOX spool dir:', spool_dir, 'tempdir:', tempfile.tempdir, flush=True)
             spool = tempfile.SpooledTemporaryFile(max_size=64 * 1024 * 1024, dir=spool_dir)
             try:
                 dec = self._zstd.decompressobj()
