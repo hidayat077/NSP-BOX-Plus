@@ -112,7 +112,9 @@ class MainActivity : AppCompatActivity() {
             if (path != null && File(path).exists()) {
                 target.setText(path)
                 if (target.id == R.id.basePath) {
-                    File(path).parent?.let { findViewById<EditText>(R.id.outputDir).setText(it) }
+                    val picked = File(path)
+                    picked.parent?.let { findViewById<EditText>(R.id.outputDir).setText(it) }
+                    findViewById<EditText>(R.id.outputName).setText(picked.nameWithoutExtension)
                 }
                 status("Selected: $path")
                 return
