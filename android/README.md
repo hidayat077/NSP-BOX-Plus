@@ -78,10 +78,12 @@ GitHub Secret `ANDROID_DEBUG_KEYSTORE_B64` (alias `androiddebugkey`, password
 uninstall mulai dari install berikutnya. Upgrade dari APK lama yang memakai key
 acak tetap perlu uninstall sekali.
 
-Workflow meng-cache `~/.cache/pip`, download buildozer, checkout p4a, dan
-`other_builds/` (hasil kompilasi resep ~2 GB). Build pertama tetap lama;
-build berikutnya biasanya jauh lebih cepat. Cache dihapus otomatis oleh GitHub
-setelah 7 hari tidak dipakai, atau bisa dihapus manual:
+Workflow meng-cache `~/.cache/pip`, download buildozer, checkout p4a,
+`other_builds/`, **`python-installs/`** dan `dists/` (hasil kompilasi + paket
+terpasang) serta cache Gradle. `python-installs/` penting: tanpanya p4a mengira
+setiap modul belum terpasang dan mengompilasi ulang semuanya tiap run. Build
+pertama tetap lama; build berikutnya biasanya jauh lebih cepat. Cache dihapus
+otomatis oleh GitHub setelah 7 hari tidak dipakai, atau bisa dihapus manual:
 
 ```bash
 gh cache delete --repo hidayat077/NSP-BOX-Plus --all

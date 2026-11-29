@@ -27,6 +27,8 @@ android.release_artifact = apk
 
 android.api = 36
 android.minapi = 24
+# CI preinstalls the SDK platform/build-tools; skip the sdkmanager network update.
+android.skip_update = True
 # 64-bit only: halves build time and cache size. All modern Android devices are arm64.
 android.archs = arm64-v8a
 # Filled by .github/workflows/android.yml on the runner; empty = buildozer-managed.
