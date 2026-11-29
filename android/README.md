@@ -9,12 +9,16 @@ Ini **bukan port penuh**. Yang sudah ada:
 
 - Tab **Game**: scan snapshot, build NSP (artwork opsional, verifikasi opsional).
 - Tab **DLC**: scan + build DLC NSP (opsional base game).
-- Tab **NUP**: folder → NUP, NSP → NUP, NUP → NSP, inspect.
-- Tab **Extract**: ekstrak NSP terenkripsi dengan prod/title keys (eksperimental).
 - Tab **Log**: progres + hasil JSON.
 
-**Tidak ikut:** GUI Tkinter, drag-and-drop shell Windows, dialog native, dan
-**emulator patch** (khusus `.exe` PE x64 Windows — sesuai `EMULATOR_PATCH.md`).
+**Tidak ikut di APK ini:** tab **NUP** dan **Extract**. Keduanya butuh
+`zstandard` / `cryptography` yang tidak punya wheel Android yang bisa dipakai
+python-for-android, jadi modulnya dimuat opsional dan tabnya disembunyikan
+kalau dependensinya tidak ada. Kode aslinya tetap ada di `app_core/` untuk
+dipakai kembali kalau resep Android-nya tersedia.
+
+**Tidak ikut juga:** GUI Tkinter, drag-and-drop shell Windows, dialog native,
+dan **emulator patch** (khusus `.exe` PE x64 Windows — sesuai `EMULATOR_PATCH.md`).
 
 ## Cara kerja
 

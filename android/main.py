@@ -278,13 +278,13 @@ class NSPBoxApp(App):
         self.log_widget.read_only = True
         root = BoxLayout(orientation="vertical", padding=dp(4), spacing=dp(4))
         self.tabs = TabbedPanel(do_default_tab=False, tab_height=dp(46))
-        for tab in (
-            ("Game", GameTab(self)),
-            ("DLC", DlcTab(self)),
-            ("NUP", NupTab(self)),
-            ("Extract", ExtractTab(self)),
-            ("Log", LogTab(self, self.log_widget)),
-        ):
+        tabs = [("Game", GameTab(self)), ("DLC", DlcTab(self))]
+        if bridge.HAS_NUP:
+            tabs.append(("NUP", NupTab(self)))
+        if bridge.HAS_EXTRACT:
+            tabs.append(("Extract", ExtractTab(self)))
+        tabs.append(("Log", LogTab(self, self.log_widget)))
+        for tab in tabs:
             item = TabbedPanelItem(text=tab[0])
             item.content = tab[1]
             self.tabs.add_widget(item)

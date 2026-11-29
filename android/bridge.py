@@ -15,8 +15,29 @@ sys.path.insert(0, str(_CORE if _CORE.is_dir() else _HERE.parent / "src"))
 
 import engine  # noqa: E402
 import dlc  # noqa: E402
-import nup_tools as tools  # noqa: E402
-import nsp_extract  # noqa: E402
+
+# These two need C-extension wheels (zstandard / cryptography) that are not
+# available for Android in this build. Import them lazily so the APK still
+# starts with Game + DLC only.
+try:
+    import nup_tools as tools  # noqa: E402
+    HAS_NUP = True
+except Exception:
+    tools = None
+    HAS_NUP = False
+
+try:
+    import nsp_extract  # noqa: E402
+    HAS_EXTRACT = True
+except Exception:
+    nsp_extract = None
+    HAS_EXTRACT = False
+
+
+def _require(module, label):
+    if module is None:
+        raise RuntimeError(f'{label} is not available in this APK build.')
+    return module
 
 
 class Job:
@@ -140,6 +161,7 @@ def build_dlc(folder, index, output, base_game="", verify=True, cancel=None, not
 
 
 def pack_nup(folder, output, title="", latest=True, artwork=None, cancel=None, notify=None):
+    tools = _require(tools, 'NUP packaging')
     return tools.pack_folder(
         folder,
         output,
@@ -152,18 +174,19 @@ def pack_nup(folder, output, title="", latest=True, artwork=None, cancel=None, n
 
 
 def nsp_to_nup(source, output, cancel=None, notify=None):
-    return tools.nsp_to_nup(source, output, cancel=cancel, notify=notify)
+    return _require(tools, 'NSP to NUP').nsp_to_nup(source, output, cancel=cancel, notify=notify)
 
 
 def nup_to_nsp(source, output, cancel=None, notify=None):
-    return tools.nup_to_nsp(source, output, cancel=cancel, notify=notify)
+    return _require(tools, 'NUP to NSP').nup_to_nsp(source, output, cancel=cancel, notify=notify)
 
 
 def inspect_nup(source, verify=False, cancel=None, notify=None):
-    return tools.inspect(source, verify=bool(verify), notify=notify, cancel=cancel)
+    return _require(tools, 'NUP inspection').inspect(source, verify=bool(verify), notify=notify, cancel=cancel)
 
 
 def extract_nsp(source, output, prod_keys="", title_keys="", cancel=None, notify=None):
+    nsp_extract = _require(nsp_extract, 'NSP extraction')
     return nsp_extract.extract(
         source,
         output,

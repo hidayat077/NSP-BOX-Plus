@@ -16,7 +16,9 @@ version = 0.1.0
 # Kivy UI + the portable packaging core. zstandard/cryptography/Pillow are
 # C-extension wheels and are the most likely build blockers on Android;
 # python-for-android recipes are used when a wheel is unavailable.
-requirements = python3,kivy,pillow,zstandard,cryptography,openssl,cffi,plyer
+# zstandard/cryptography have no usable Android wheels here; NUP and encrypted
+# extraction are disabled in this build (see android/README.md).
+requirements = python3,kivy,pillow,plyer
 
 orientation = landscape
 fullscreen = 0
