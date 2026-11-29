@@ -16,9 +16,9 @@ version = 0.1.0
 # Kivy UI + the portable packaging core. zstandard/cryptography/Pillow are
 # C-extension wheels and are the most likely build blockers on Android;
 # python-for-android recipes are used when a wheel is unavailable.
-# zstandard has no Android recipe, so NUP stays disabled. cryptography is built
-# from source with the Rust recipe for the encrypted-NSP Extract tab.
-requirements = python3,kivy,pillow,cryptography,plyer
+# Extraction-only app: no Pillow (artwork), no zstandard (NUP). cryptography is
+# built from source with the Rust recipe for AES-CTR/ECB/XTS.
+requirements = python3,kivy,cryptography,plyer
 
 orientation = landscape
 fullscreen = 0

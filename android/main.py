@@ -278,9 +278,9 @@ class NSPBoxApp(App):
         self.log_widget.read_only = True
         root = BoxLayout(orientation="vertical", padding=dp(4), spacing=dp(4))
         self.tabs = TabbedPanel(do_default_tab=False, tab_height=dp(46))
-        tabs = [("Game", GameTab(self)), ("DLC", DlcTab(self))]
-        if bridge.HAS_NUP:
-            tabs.append(("NUP", NupTab(self)))
+        # Extraction-only build: every other module is optional and absent
+        # from this APK, so only show the Extract tab when it is available.
+        tabs = []
         if bridge.HAS_EXTRACT:
             tabs.append(("Extract", ExtractTab(self)))
         tabs.append(("Log", LogTab(self, self.log_widget)))

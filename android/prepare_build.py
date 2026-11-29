@@ -15,17 +15,9 @@ OUT = HERE / "app_core"
 # Modules that form the portable packaging/format core. Deliberately excludes:
 # app.py, ui.py, ambient.py, native_dialog.py, the *_panel.py files,
 # crop_dialog.py, startup_notice.py and emulator_patch.py (Windows PE only).
-MODULES = (
-    "engine.py",
-    "container_format.py",
-    "verify_format.py",
-    "artwork.py",
-    "compatibility.py",
-    "nup_format.py",
-    "nup_tools.py",
-    "dlc.py",
-    "nsp_extract.py",
-)
+# This APK is extraction-only: nsp_extract.py is self-contained (stdlib +
+# cryptography), so the packaging modules are not shipped at all.
+MODULES = ("nsp_extract.py",)
 
 FORBIDDEN = ("tkinter", "PySide6", "ImageTk", "native_dialog", "emulator_patch")
 

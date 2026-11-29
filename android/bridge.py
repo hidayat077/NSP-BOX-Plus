@@ -13,12 +13,22 @@ _HERE = Path(__file__).resolve().parent
 _CORE = _HERE / "app_core"
 sys.path.insert(0, str(_CORE if _CORE.is_dir() else _HERE.parent / "src"))
 
-import engine  # noqa: E402
-import dlc  # noqa: E402
+# This APK ships only nsp_extract.py. Packaging modules are optional imports so
+# a missing module just hides its feature instead of crashing the app.
+try:
+    import engine  # noqa: E402
+    HAS_GAME = True
+except Exception:
+    engine = None
+    HAS_GAME = False
 
-# These two need C-extension wheels (zstandard / cryptography) that are not
-# available for Android in this build. Import them lazily so the APK still
-# starts with Game + DLC only.
+try:
+    import dlc  # noqa: E402
+    HAS_DLC = True
+except Exception:
+    dlc = None
+    HAS_DLC = False
+
 try:
     import nup_tools as tools  # noqa: E402
     HAS_NUP = True
@@ -88,14 +98,14 @@ def _display_version(snapshot):
 
 
 def _game_snapshot(folder, index):
-    snapshots, _ = engine.find_snapshots(folder)
+    snapshots, _ = _require(engine, 'Game packaging').find_snapshots(folder)
     if not 0 <= index < len(snapshots):
         raise ValueError("Snapshot no longer exists. Scan the folder again.")
     return snapshots[index]
 
 
 def scan_game(folder, cancel=None, notify=None):
-    found, skipped = engine.find_snapshots(folder)
+    found, skipped = _require(engine, 'Game packaging').find_snapshots(folder)
     return {
         "snapshots": [
             {
@@ -116,7 +126,7 @@ def scan_game(folder, cancel=None, notify=None):
 def build_game(folder, index, output, title, display_version, artwork=None,
                verify=True, package_folder=False, cancel=None, notify=None):
     snapshot = _game_snapshot(folder, index)
-    return engine.build(
+    return _require(engine, 'Game packaging').build(
         snapshot,
         output,
         title or snapshot.title,
@@ -130,7 +140,7 @@ def build_game(folder, index, output, title, display_version, artwork=None,
 
 
 def scan_dlc(folder, title_id="", cancel=None, notify=None):
-    found = dlc.find_snapshots(folder, title_id or None)
+    found = _require(dlc, 'DLC packaging').find_snapshots(folder, title_id or None)
     return {
         "snapshots": [
             {
@@ -147,6 +157,7 @@ def scan_dlc(folder, title_id="", cancel=None, notify=None):
 
 
 def build_dlc(folder, index, output, base_game="", verify=True, cancel=None, notify=None):
+    dlc = _require(dlc, 'DLC packaging')
     found = dlc.find_snapshots(folder)
     if not 0 <= index < len(found):
         raise ValueError("DLC snapshot no longer exists. Scan the folder again.")
