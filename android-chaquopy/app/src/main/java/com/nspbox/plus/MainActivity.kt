@@ -47,6 +47,8 @@ class MainActivity : AppCompatActivity() {
         setContentView(R.layout.activity_main)
         instance = this
         if (!Python.isStarted()) Python.start(AndroidPlatform(this))
+        // Load the Python bridge at startup so its diagnostics reach logcat.
+        Python.getInstance().getModule("extractor")
 
         val outputDir = File(getExternalFilesDir(null), "NSP-Box")
         outputDir.mkdirs()
