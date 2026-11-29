@@ -79,6 +79,18 @@ jobs:
         working-directory: android
         run: python prepare_build.py
 
+      # A stable debug keystore means adb install -r upgrades work between runs.
+      - name: Install stable debug keystore
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROID_DEBUG_KEYSTORE_B64 }}
+        run: |
+          test -n "$KEYSTORE_B64" || { echo "ANDROID_DEBUG_KEYSTORE_B64 secret is missing"; exit 1; }
+          mkdir -p "$HOME/.android"
+          printf '%s' "$KEYSTORE_B64" | base64 -d > "$HOME/.android/debug.keystore"
+          chmod 600 "$HOME/.android/debug.keystore"
+          keytool -list -keystore "$HOME/.android/debug.keystore" \
+            -storepass android -alias androiddebugkey > /dev/null
+
       # Re-apply the local zstandard patch even when an older build is cached.
       - name: Refresh zstandard recipe build
         run: rm -rf android/.buildozer/android/platform/build-*/other_builds/zstandard*

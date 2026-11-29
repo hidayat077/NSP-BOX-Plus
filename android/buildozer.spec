@@ -20,7 +20,7 @@ version = 0.1.0
 # zstandard uses our local C-backend recipe (android/p4a_recipes/zstandard).
 requirements = python3,kivy,cryptography,zstandard,plyer
 
-orientation = landscape
+orientation = portrait
 fullscreen = 0
 
 android.api = 36

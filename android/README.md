@@ -67,6 +67,15 @@ Workflow di `.github/workflows/android.yml` menyiapkan Python 3.11, JDK 17,
 Android SDK 36 + build-tools 36, lalu menjalankan `prepare_build.py` dan
 `buildozer android debug`. NDK diunduh buildozer sendiri.
 
+Aplikasi berorientasi **portrait (vertikal)** — diatur lewat `orientation = portrait`
+di `buildozer.spec`.
+
+Tanda tangan APK memakai debug keystore tetap yang disimpan sebagai GitHub Secret
+`ANDROID_DEBUG_KEYSTORE_B64` (alias `androiddebugkey`, password `android`). Workflow
+menuliskannya ke `$HOME/.android/debug.keystore` sebelum build, sehingga
+`adb install -r` bisa mengupgrade tanpa uninstall mulai dari install berikutnya.
+(Upgrade dari APK lama yang ditandatangani key acak tetap perlu uninstall sekali.)
+
 Workflow meng-cache `~/.cache/pip`, download buildozer, checkout p4a, dan
 `other_builds/` (hasil kompilasi resep ~2 GB). Build pertama tetap lama;
 build berikutnya biasanya jauh lebih cepat. Cache dihapus otomatis oleh GitHub
