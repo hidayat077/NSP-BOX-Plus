@@ -63,7 +63,6 @@ jobs:
             android/.buildozer/android/platform/build-*/other_builds
             android/.buildozer/android/platform/build-*/packages
             android/.buildozer/android/platform/build-*/python-installs
-            android/.buildozer/android/platform/build-*/dists
             ~/.gradle/caches
             ~/.gradle/wrapper
           key: ${{ runner.os }}-buildozer-v1
@@ -99,10 +98,12 @@ jobs:
           EOF
 
       # Re-apply the local zstandard patch even when an older build is cached.
-      - name: Refresh zstandard recipe build
+      - name: Refresh cached build state
         run: |
           rm -rf android/.buildozer/android/platform/build-*/other_builds/zstandard*
           rm -rf android/.buildozer/android/platform/build-*/python-installs/*/arm64-v8a/zstandard*
+          # A cached dist holds absolute paths from the previous runner: rebuild it.
+          rm -rf android/.buildozer/android/platform/build-*/dists
 
       - name: Build signed APK
         working-directory: android
