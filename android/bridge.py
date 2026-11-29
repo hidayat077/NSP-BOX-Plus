@@ -196,8 +196,18 @@ def inspect_nup(source, verify=False, cancel=None, notify=None):
     return _require(tools, 'NUP inspection').inspect(source, verify=bool(verify), notify=notify, cancel=cancel)
 
 
-def extract_nsp(source, output, prod_keys="", title_keys="", cancel=None, notify=None):
+def extract_nsp(source, output, prod_keys="", title_keys="", mode="Folder",
+                cancel=None, notify=None):
     nsp_extract = _require(nsp_extract, 'NSP extraction')
+    if mode == "NUP":
+        return nsp_extract.nsp_to_nup(
+            source,
+            output,
+            prod_keys=str(prod_keys) if prod_keys else None,
+            title_keys=str(title_keys) if title_keys else None,
+            notify=notify,
+            cancel=cancel,
+        )
     return nsp_extract.extract(
         source,
         output,

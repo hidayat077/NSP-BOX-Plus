@@ -239,7 +239,8 @@ class ExtractTab(FormTab):
         self.title_keys = self.add_path("Title keys (optional)", "file", "Select title.keys")
         self.output_dir = self.add_path("Output folder", "folder", "Choose output folder",
                                         str(storage.default_output_dir()))
-        self.filename = self.add_field("New output folder name", "ExtractedGame")
+        self.format = self.add_spinner("Output type", ("Folder", "NUP"))
+        self.filename = self.add_field("Output name", "ExtractedGame")
         self.add_button("Extract", self.start)
 
     def start(self):
@@ -247,10 +248,13 @@ class ExtractTab(FormTab):
         if not source:
             self.app.status("Choose an NSP first")
             return
-        output = str(Path(storage.normalize(self.output_dir.text) or str(storage.default_output_dir()))
-                     / (Path(self.filename.text).name or "ExtractedGame"))
+        directory = storage.normalize(self.output_dir.text) or str(storage.default_output_dir())
+        if self.format.text == "NUP":
+            output = storage.output_path(directory, self.filename.text, ".nup")
+        else:
+            output = str(Path(directory) / (Path(self.filename.text).name or "ExtractedGame"))
         self.app.run_job(lambda **kw: bridge.extract_nsp(
-            source, output,
+            source, output, mode=self.format.text,
             prod_keys=storage.normalize(self.prod.text),
             title_keys=storage.normalize(self.title_keys.text), **kw))
 

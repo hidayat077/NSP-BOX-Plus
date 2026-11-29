@@ -38,12 +38,16 @@ class BridgeTests(unittest.TestCase):
         self.tmp.cleanup()
 
     def test_scan_game(self):
+        if not bridge.HAS_GAME:
+            self.skipTest('Game packaging is not shipped in the extraction-only APK')
         result = bridge.scan_game(str(self.game.parent.parent), notify=lambda *a: None)
         self.assertEqual(len(result["snapshots"]), 1)
         self.assertEqual(result["snapshots"][0]["title_id"], "0400111122220000")
         self.assertEqual(result["snapshots"][0]["version"], 65536)
 
     def test_build_game(self):
+        if not bridge.HAS_GAME:
+            self.skipTest('Game packaging is not shipped in the extraction-only APK')
         output = self.root / "Game.nsp"
         report = bridge.build_game(
             str(self.game.parent.parent), 0, str(output), "Android Test", "1.0",
@@ -84,6 +88,15 @@ class BridgeTests(unittest.TestCase):
         seen += job.drain()
         self.assertIsInstance(job.error, ValueError)
         self.assertTrue(any(e[0] == "error" for e in seen))
+
+    def test_nup_output_is_available(self):
+        if not bridge.HAS_EXTRACT:
+            self.skipTest('Extraction module is not available')
+        import nsp_extract
+        import nup_tools
+
+        self.assertTrue(callable(nsp_extract.nsp_to_nup))
+        self.assertTrue(callable(nup_tools.metadata_for))
 
     def test_core_copy_has_no_ui_imports(self):
         core = HERE / "app_core"

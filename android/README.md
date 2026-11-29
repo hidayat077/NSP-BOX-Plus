@@ -8,6 +8,8 @@ dengan repo desktop, dengan UI Kivy. Tidak mengubah build Windows/Linux yang ada
 Yang ada di APK ini:
 
 - Tab **Extract**: ekstrak NSP terenkripsi dengan prod/title keys (eksperimental).
+  Pilih **Output type: Folder** (jadi folder `exefs/romfs/control`) atau
+  **NUP** (langsung jadi file `.nup`, tanpa folder antara).
 - Tab **Log**: progres + hasil JSON.
 
 Yang **sengaja tidak dikirim** ke APK: modul packaging (`engine`, `dlc`,
