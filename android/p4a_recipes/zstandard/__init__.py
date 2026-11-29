@@ -15,6 +15,7 @@ class ZstandardRecipe(CompiledComponentsPythonRecipe):
     url = 'https://files.pythonhosted.org/packages/fd/aa/3e0508d5a5dd96529cdc5a97011299056e14c6505b678fd58938792794b1/zstandard-{version}.tar.gz'
 
     depends = ['python3']
+    patches = ['fix_py39compat.patch']
     call_hostpython_via_targetpython = False
     install_in_hostpython = False
     # The cffi backend would need cffi at runtime; the C backend is enough.
