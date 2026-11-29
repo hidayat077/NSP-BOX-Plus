@@ -27,6 +27,21 @@ class MainActivity : AppCompatActivity() {
         if (uri != null) onPicked(uri)
     }
 
+    private val openTree = registerForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri: Uri? ->
+        if (uri == null) return@registerForActivityResult
+        try {
+            val path = pathFromTreeUri(uri)
+            if (path != null) {
+                findViewById<EditText>(R.id.outputDir).setText(path)
+                status("Output folder: $path")
+            } else {
+                status("Could not resolve that folder; type the path manually")
+            }
+        } catch (e: Exception) {
+            status("Folder picker error: ${e.message}")
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_main)
@@ -42,6 +57,7 @@ class MainActivity : AppCompatActivity() {
         bindPicker(R.id.pickUpdate, R.id.updatePath)
         bindPicker(R.id.pickProd, R.id.prodPath)
         bindPicker(R.id.pickTitle, R.id.titlePath)
+        findViewById<Button>(R.id.pickOutput).setOnClickListener { openTree.launch(null) }
 
         findViewById<Button>(R.id.extract).setOnClickListener { startExtraction() }
         findViewById<Button>(R.id.grantAccess).setOnClickListener {
@@ -111,6 +127,21 @@ class MainActivity : AppCompatActivity() {
         } catch (e: Exception) {
             status("Picker error: ${e.message}")
         }
+    }
+
+    private fun pathFromTreeUri(uri: Uri): String? {
+        try {
+            val id = DocumentsContract.getTreeDocumentId(uri)
+            if (id.startsWith("raw:")) return id.removePrefix("raw:")
+            val parts = id.split(":", limit = 2)
+            if (parts.size == 2 && parts[0] in setOf("primary", "home", "documents")) {
+                val base = if (parts[0] == "documents") "/storage/emulated/0/Documents/"
+                           else "/storage/emulated/0/"
+                return base + parts[1]
+            }
+        } catch (_: Exception) {
+        }
+        return null
     }
 
     private fun pathFromUri(uri: Uri): String? {
