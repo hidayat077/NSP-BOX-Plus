@@ -10,6 +10,7 @@ does not include Nintendo code, keys or content.
 # pass; block NCZ (the common form) is decompressed per block without a temp file.
 from pathlib import Path
 import json
+import os
 import shutil
 import struct
 import sys
@@ -495,7 +496,15 @@ class NczSource(Source):
     def _spooled(self):
         if self._spool is None:
             import tempfile
-            spool = tempfile.SpooledTemporaryFile(max_size=64 * 1024 * 1024, dir=_SPOOL_DIR)
+            # The preferred spool dir is beside the output, but on Android that
+            # path may not be usable for temp files. Fall back to the default
+            # tempdir (app-private cache) when it is not a real directory.
+            spool_dir = _SPOOL_DIR
+            if sys.platform == 'android' or (spool_dir and not os.path.isdir(spool_dir)):
+                # Use the app-private tempdir on Android: external paths may
+                # exist but still refuse O_EXCL temp-file creation.
+                spool_dir = None
+            spool = tempfile.SpooledTemporaryFile(max_size=64 * 1024 * 1024, dir=spool_dir)
             try:
                 dec = self._zstd.decompressobj()
                 done = 0
