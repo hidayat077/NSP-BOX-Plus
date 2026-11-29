@@ -29,3 +29,9 @@ local-linux-build/
 # Local previews and NUP outputs
 /dist-*/
 *.nup
+
+# Android / buildozer build output and generated core copy
+/android/app_core/
+/android/bin/
+/android/.buildozer/
+

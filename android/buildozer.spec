@@ -1,0 +1,36 @@
+[app]
+
+title = NSP Box
+package.name = nspbox
+package.domain = org.nspbox.android
+
+# Keep everything inside this folder. prepare_build.py copies the shared core
+# into app_core/ before the build, so ../src does not need to ship.
+source.dir = .
+source.include_exts = py,png,jpg,jpeg,kv,atlas,json,txt,md
+source.exclude_exts = spec,pyc
+source.exclude_dirs = .git,__pycache__,.venv,build,dist,release,tests,licenses,native,graphify-out,test-work
+
+version = 0.1.0
+
+# Kivy UI + the portable packaging core. zstandard/cryptography/Pillow are
+# C-extension wheels and are the most likely build blockers on Android;
+# python-for-android recipes are used when a wheel is unavailable.
+requirements = python3,kivy,pillow,zstandard,cryptography,openssl,cffi,plyer
+
+orientation = landscape
+fullscreen = 0
+
+android.api = 36
+android.minapi = 24
+# Filled by .github/workflows/android.yml on the runner; empty = buildozer-managed.
+android.sdk_path =
+android.permissions = READ_EXTERNAL_STORAGE,WRITE_EXTERNAL_STORAGE
+
+# Logcat crash output is useful when a packaging job dies on a device.
+p4a.branch = develop
+
+[buildozer]
+
+log_level = 2
+warn_on_root = 1

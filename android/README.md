@@ -1,0 +1,91 @@
+# NSP Box for Android (Kivy)
+
+Prototipe aplikasi Android yang memakai **core Python yang sama** dengan aplikasi
+desktop, tapi dengan UI Kivy. Tidak mengubah build Windows/Linux yang ada.
+
+## Status
+
+Ini **bukan port penuh**. Yang sudah ada:
+
+- Tab **Game**: scan snapshot, build NSP (artwork opsional, verifikasi opsional).
+- Tab **DLC**: scan + build DLC NSP (opsional base game).
+- Tab **NUP**: folder → NUP, NSP → NUP, NUP → NSP, inspect.
+- Tab **Extract**: ekstrak NSP terenkripsi dengan prod/title keys (eksperimental).
+- Tab **Log**: progres + hasil JSON.
+
+**Tidak ikut:** GUI Tkinter, drag-and-drop shell Windows, dialog native, dan
+**emulator patch** (khusus `.exe` PE x64 Windows — sesuai `EMULATOR_PATCH.md`).
+
+## Cara kerja
+
+```
+android/
+├── main.py            # UI Kivy
+├── bridge.py          # pembungkus core ke worker thread
+├── storage.py         # path Android / content:// URI / file picker
+├── prepare_build.py   # menyalin modul core bebas-UI ke app_core/
+├── app_core/          # HASIL GENERATE (jangan diedit manual)
+├── buildozer.spec
+└── build.sh
+```
+
+`prepare_build.py` menyalin hanya modul yang tidak mengimpor `tkinter`:
+`engine`, `container_format`, `verify_format`, `artwork`, `compatibility`,
+`nup_format`, `nup_tools`, `dlc`, `nsp_extract`. Script ini **gagal** kalau ada
+impor UI yang menyusup.
+
+Jalankan dari source (desktop, untuk pengembangan/uji cepat):
+
+```bash
+cd android
+python3 -m pip install kivy plyer
+python3 main.py
+# desktop memakai ../src otomatis; tombol Browse tidak aktif di desktop,
+# jadi ketik path secara manual.
+```
+
+Build APK lewat GitHub Actions (**disarankan**, tidak perlu toolchain lokal):
+
+1. Push perubahan ini ke GitHub.
+2. Buka tab **Actions → Build Android APK → Run workflow**.
+   Workflow juga jalan otomatis saat tag `v*` di-push.
+3. Setelah selesai, unduh artifact **nspbox-android-debug** dari halaman run.
+4. Install ke HP (USB debugging aktif):
+
+```bash
+adb install -r nspbox-0.1.0-arm64-v8a-debug.apk
+```
+
+Workflow di `.github/workflows/android.yml` menyiapkan Python 3.11, JDK 17,
+Android SDK 36 + build-tools 36, lalu menjalankan `prepare_build.py` dan
+`buildozer android debug`. NDK diunduh buildozer sendiri.
+
+Build lokal masih dimungkinkan (Linux + JDK 17 + SDK/NDK) lewat `./build.sh`,
+tapi bukan jalur yang dipakai CI.
+
+Uji bridge tanpa Kivy/perangkat (dari root repo):
+
+```bash
+.venv/bin/python -m unittest discover -s android/tests -v
+```
+
+## Keterbatasan yang perlu diterima
+
+1. **Penyimpanan**: file picker Android sering mengembalikan `content://`.
+   `storage.py` hanya bisa memetakan URI `externalstorage` yang umum; kalau
+   gagal, ketik path shared storage langsung, mis.
+   `/storage/emulated/0/Download/MyGame`. Output default =
+   `/storage/emulated/0/Documents/NSP-Box` (atau folder privat aplikasi).
+2. **Ukuran & performa**: build NSP menyalin dan memverifikasi puluhan GB.
+   di HP bisa sangat lama dan boros baterai. Pakai NUP/DLC untuk uji awal.
+3. **Dependensi native**: `zstandard`, `cryptography`, `Pillow` butuh wheel/recipe
+   ARM64. Jika build gagal, cek log python-for-android dan tambahkan recipe yang
+   sesuai di `requirements` pada `buildozer.spec`.
+4. **Distribusi**: aplikasi ini tidak ditujukan untuk Play Store (konten dan
+   kunci Nintendo); install lewat sideload APK.
+5. Belum ada crop artwork interaktif, drag-and-drop, atau pengaturan lanjutan.
+
+## Status hukum
+
+Sama seperti repo induk: untuk backup/ Penggunaan pribadi atas data yang Anda
+miliki. Bukan alat untuk memuat konten bajakan. Lihat `DISCLAIMER.md`.
