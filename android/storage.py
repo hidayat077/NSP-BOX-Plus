@@ -52,12 +52,34 @@ def default_output_dir() -> Path:
 
 
 def resolve_uri(uri: str) -> str | None:
-    """Best-effort content:// -> real path for the externalstorage provider."""
+    """Resolve a SAF content:// URI to a path Python can open.
+
+    plyer returns content:// URIs on modern Android. The document ID trick
+    below only covers externalstorage; the JNI file-descriptor lookup works
+    for Downloads and most other providers too, and avoids a full copy of a
+    multi-GB NSP into app storage.
+    """
     try:
         from jnius import autoclass
 
+        PythonActivity = autoclass("org.kivy.android.PythonActivity")
         parsed = autoclass("android.net.Uri").parse(uri)
-        document_id = parsed.getLastPathSegment() or ""
+        resolver = PythonActivity.mActivity.getContentResolver()
+        descriptor = resolver.openFileDescriptor(parsed, "r")
+        if descriptor is not None:
+            fd = descriptor.getFd()
+            path = os.path.realpath(f"/proc/self/fd/{fd}")
+            descriptor.close()
+            if os.path.exists(path) and (path.startswith("/storage/") or path.startswith("/mnt/")):
+                return path
+    except Exception:
+        pass
+
+    # Fallback: decode the externalstorage document ID when present.
+    try:
+        from jnius import autoclass
+
+        document_id = autoclass("android.net.Uri").parse(uri).getLastPathSegment() or ""
     except Exception:
         return None
     if ":" not in document_id:

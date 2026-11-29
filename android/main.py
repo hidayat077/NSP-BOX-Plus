@@ -235,6 +235,7 @@ class ExtractTab(FormTab):
             text="Extracts encrypted NSPs. Keys and full dumps are large; expect slow runs on phones.",
             color=MUTED, font_size=sp(12), size_hint_y=None, height=dp(60)))
         self.source = self.add_path("Encrypted NSP", "file", "Select NSP")
+        self.update = self.add_path("Update NSP (optional)", "file", "Select update NSP")
         self.prod = self.add_path("Prod keys (optional)", "file", "Select prod.keys")
         self.title_keys = self.add_path("Title keys (optional)", "file", "Select title.keys")
         self.output_dir = self.add_path("Output folder", "folder", "Choose output folder",
@@ -255,6 +256,7 @@ class ExtractTab(FormTab):
             output = str(Path(directory) / (Path(self.filename.text).name or "ExtractedGame"))
         self.app.run_job(lambda **kw: bridge.extract_nsp(
             source, output, mode=self.format.text,
+            update=storage.normalize(self.update.text),
             prod_keys=storage.normalize(self.prod.text),
             title_keys=storage.normalize(self.title_keys.text), **kw))
 
