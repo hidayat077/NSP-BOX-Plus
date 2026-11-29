@@ -1,10 +1,6 @@
-"""Bridge from the Kotlin UI to the shared nsp_extract core.
-
-File pickers in Kotlin hand us a file descriptor which is kept open for the
-lifetime of the activity. We expose it as /proc/self/fd/<n>, so no copy of an
-NSP is ever written just to make the picker result usable.
-"""
+"""Bridge from the Kotlin UI to the shared nsp_extract core."""
 import os
+import traceback
 from pathlib import Path
 
 
@@ -28,6 +24,12 @@ def run(base, update="", prod="", title="", output_dir="", filename="", mode="Fo
     base = (base or "").strip()
     if not base:
         return "Choose a base NSP first"
+
+    for label, value in (("Base NSP", base), ("Update NSP", update),
+                         ("Prod keys", prod), ("Title keys", title)):
+        value = (value or "").strip()
+        if value and not os.path.exists(value):
+            return "{} not found: {}".format(label, value)
 
     def optional(value):
         value = (value or "").strip()
@@ -64,4 +66,5 @@ def run(base, update="", prod="", title="", output_dir="", filename="", mode="Fo
             )
         return "Done: " + output
     except Exception as exc:
-        return "Error: {}".format(exc)
+        detail = traceback.format_exc().strip().splitlines()
+        return "Error: {}: {}\n{}".format(type(exc).__name__, exc, detail[-2] if len(detail) > 1 else "")
