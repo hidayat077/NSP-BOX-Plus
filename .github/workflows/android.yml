@@ -88,8 +88,8 @@ jobs:
           mkdir -p "$HOME/.android"
           printf '%s' "$KEYSTORE_B64" | base64 -d > "$HOME/.android/debug.keystore"
           chmod 600 "$HOME/.android/debug.keystore"
-          keytool -list -keystore "$HOME/.android/debug.keystore" \
-            -storepass android -alias androiddebugkey > /dev/null
+          keytool -list -v -storetype JKS -keystore "$HOME/.android/debug.keystore" \
+            -storepass android -alias androiddebugkey | grep -A1 SHA256
 
       # Re-apply the local zstandard patch even when an older build is cached.
       - name: Refresh zstandard recipe build
