@@ -98,6 +98,9 @@ class FormTab(BoxLayout):
         chosen = storage.pick_folder(title) if kind == "folder" else storage.pick_file(title)
         if chosen:
             target.text = chosen
+            self.app.status("Selected: " + chosen)
+        elif storage.last_error:
+            self.app.status(storage.last_error)
 
 
 class GameTab(FormTab):
@@ -206,6 +209,9 @@ class NupTab(FormTab):
                   else storage.pick_file(title))
         if chosen:
             target.text = chosen
+            self.app.status("Selected: " + chosen)
+        elif storage.last_error:
+            self.app.status(storage.last_error)
 
     def start(self):
         source = storage.normalize(self.source.text)

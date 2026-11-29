@@ -11,8 +11,8 @@ Yang ada di APK ini:
   Ada input **Update NSP (optional)** untuk menggabungkan update ke base game.
   Pilih **Output type: Folder** (jadi folder `exefs/romfs/control`) atau
   **NUP** (langsung jadi file `.nup`, tanpa folder antara).
-- File picker SAF (`content://`) diterjemahkan ke path nyata lewat file
-  descriptor JNI, jadi tidak kembali ke picker setelah memilih file.
+- File picker SAF (`content://`) dibuka lewat file descriptor JNI dan dipakai
+  sebagai path (tanpa menyalin file, jadi tidak menambah pemakaian storage).
 - Tab **Log**: progres + hasil JSON.
 
 Yang **sengaja tidak dikirim** ke APK: modul packaging (`engine`, `dlc`,
