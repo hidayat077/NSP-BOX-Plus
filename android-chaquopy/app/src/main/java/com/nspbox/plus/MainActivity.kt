@@ -2,6 +2,8 @@ package com.nspbox.plus
 
 import android.net.Uri
 import android.os.Bundle
+import android.provider.DocumentsContract
+import android.provider.MediaStore
 import android.widget.Button
 import android.widget.EditText
 import android.widget.Spinner
@@ -57,17 +59,54 @@ class MainActivity : AppCompatActivity() {
     private fun onPicked(uri: Uri) {
         val target = pendingTarget ?: return
         try {
+            // Prefer the real filesystem path: SAF file descriptors cannot be
+            // reopened through /proc/self/fd on many providers.
+            val path = pathFromUri(uri)
+            if (path != null && File(path).exists()) {
+                target.setText(path)
+                if (target.id == R.id.basePath) {
+                    File(path).parent?.let { findViewById<EditText>(R.id.outputDir).setText(it) }
+                }
+                status("Selected: $path")
+                return
+            }
+
+            // Fallback for providers which expose no path at all.
             val descriptor = contentResolver.openFileDescriptor(uri, "r") ?: return
             keepOpen.add(descriptor)
-            val module = Python.getInstance().getModule("extractor")
-            val path = module.callAttr(
-                "register_fd", descriptor.fd, uri.lastPathSegment ?: "picked"
-            ).toString()
-            target.setText(path)
-            status("Selected: $path")
+            val fdPath = Python.getInstance().getModule("extractor")
+                .callAttr("register_fd", descriptor.fd, uri.lastPathSegment ?: "picked")
+                .toString()
+            target.setText(fdPath)
+            status("Selected by descriptor: $fdPath (output folder may need manual entry)")
         } catch (e: Exception) {
             status("Picker error: ${e.message}")
         }
+    }
+
+    private fun pathFromUri(uri: Uri): String? {
+        try {
+            val id = DocumentsContract.getDocumentId(uri)
+            if (id.startsWith("raw:")) return id.removePrefix("raw:")
+            val parts = id.split(":", limit = 2)
+            if (parts.size == 2 && parts[0] in setOf("primary", "home", "documents")) {
+                val base = if (parts[0] == "documents") "/storage/emulated/0/Documents/"
+                           else "/storage/emulated/0/"
+                return base + parts[1]
+            }
+        } catch (_: Exception) {
+            // MediaStore URIs are not SAF documents.
+        }
+
+        if (uri.toString().contains("downloads")) {
+            contentResolver.query(uri, arrayOf(MediaStore.Downloads._DATA), null, null, null)?.use { cursor ->
+                if (cursor.moveToFirst()) {
+                    val index = cursor.getColumnIndex(MediaStore.Downloads._DATA)
+                    if (index >= 0) return cursor.getString(index)
+                }
+            }
+        }
+        return null
     }
 
     private fun startExtraction() {

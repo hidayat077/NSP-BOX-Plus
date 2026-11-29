@@ -19,10 +19,12 @@ build is a normal Gradle build (~2–4 min).
 
 ## File picker
 
-Kotlin opens a SAF document with `ContentResolver.openFileDescriptor()`, keeps
-the descriptor alive, and passes the fd to Python. Python uses
-`/proc/self/fd/<n>` as the path — no copy of the NSP is made. The same applies
-to the optional update NSP and key files.
+Kotlin converts the SAF document URI into its real filesystem path (`raw:` /
+`primary:` document IDs, or MediaStore `_DATA`). The output folder is set to
+the parent folder of the selected base NSP automatically. Only when a provider
+exposes no path at all does it fall back to a kept-open file descriptor — that
+fallback often fails on Android, so typing the path manually is more reliable.
+No file is ever copied.
 
 ## Build
 

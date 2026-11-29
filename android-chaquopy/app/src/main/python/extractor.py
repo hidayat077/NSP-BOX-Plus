@@ -33,7 +33,9 @@ def run(base, update="", prod="", title="", output_dir="", filename="", mode="Fo
         value = (value or "").strip()
         return value or None
 
-    out_dir = (output_dir or "").strip() or os.environ.get("HOME") or "."
+    out_dir = (output_dir or "").strip()
+    if not out_dir:
+        out_dir = os.path.dirname(base) if os.path.exists(base) else (os.environ.get("HOME") or ".")
     name = (filename or "").strip() or "ExtractedGame"
     Path(out_dir).mkdir(parents=True, exist_ok=True)
 
