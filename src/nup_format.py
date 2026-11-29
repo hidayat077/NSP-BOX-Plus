@@ -47,8 +47,15 @@ def path_parts(path):
 
 def commit_file(temporary,output):
     check(None)
-    if os.name=='nt':temporary.rename(output)
-    else:os.link(temporary,output);temporary.unlink()
+    if os.name=='nt':
+        temporary.rename(output)
+        return
+    try:
+        os.link(temporary,output)
+    except OSError:
+        # Some Android FUSE mounts refuse hard links on shared storage.
+        shutil.copyfile(temporary,output)
+    temporary.unlink()
 
 @dataclass
 class Source:
