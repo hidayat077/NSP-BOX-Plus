@@ -1,0 +1,65 @@
+"""Bridge from the Kotlin UI to the shared nsp_extract core.
+
+File pickers in Kotlin hand us a file descriptor which is kept open for the
+lifetime of the activity. We expose it as /proc/self/fd/<n>, so no copy of an
+NSP is ever written just to make the picker result usable.
+"""
+import os
+from pathlib import Path
+
+
+def register_fd(fd, label=None):
+    """Return a path Python can open for a descriptor held by Kotlin."""
+    return "/proc/self/fd/{}".format(int(fd))
+
+
+def _notify(message, percent=None):
+    try:
+        from java import jclass
+
+        jclass("com.nspbox.plus.MainActivity").updateProgress(str(message), int(percent or 0))
+    except Exception:
+        pass
+
+
+def run(base, update="", prod="", title="", output_dir="", filename="", mode="Folder"):
+    import nsp_extract
+
+    base = (base or "").strip()
+    if not base:
+        return "Choose a base NSP first"
+
+    def optional(value):
+        value = (value or "").strip()
+        return value or None
+
+    out_dir = (output_dir or "").strip() or os.environ.get("HOME") or "."
+    name = (filename or "").strip() or "ExtractedGame"
+    Path(out_dir).mkdir(parents=True, exist_ok=True)
+
+    try:
+        if mode == "NUP":
+            if not name.lower().endswith(".nup"):
+                name += ".nup"
+            output = str(Path(out_dir) / name)
+            nsp_extract.nsp_to_nup(
+                base,
+                output,
+                update=optional(update),
+                prod_keys=optional(prod),
+                title_keys=optional(title),
+                notify=_notify,
+            )
+        else:
+            output = str(Path(out_dir) / name)
+            nsp_extract.extract(
+                base,
+                output,
+                update=optional(update),
+                prod_keys=optional(prod),
+                title_keys=optional(title),
+                notify=_notify,
+            )
+        return "Done: " + output
+    except Exception as exc:
+        return "Error: {}".format(exc)

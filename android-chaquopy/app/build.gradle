@@ -1,0 +1,50 @@
+plugins {
+    id 'com.android.application'
+    id 'org.jetbrains.kotlin.android'
+    id 'com.chaquo.python'
+}
+
+dependencies {
+    implementation 'com.google.android.material:material:1.12.0'
+}
+
+android {
+    namespace 'com.nspbox.plus'
+    compileSdk 36
+
+    defaultConfig {
+        applicationId 'com.nspbox.plus'
+        minSdk 24
+        targetSdk 36
+        versionCode 2
+        versionName '0.2.0'
+        ndk { abiFilters 'arm64-v8a' }
+    }
+
+    signingConfigs {
+        release {
+            storeFile file(System.getenv('ANDROID_KEYSTORE') ?: "$rootDir/debug.keystore")
+            storePassword System.getenv('ANDROID_KEYSTORE_PASSWORD') ?: 'android'
+            keyAlias System.getenv('ANDROID_KEY_ALIAS') ?: 'androiddebugkey'
+            keyPassword System.getenv('ANDROID_KEY_PASSWORD') ?: 'android'
+        }
+    }
+
+    buildTypes {
+        release {
+            signingConfig signingConfigs.release
+            minifyEnabled false
+        }
+    }
+}
+
+chaquopy {
+    defaultConfig {
+        version = '3.11'
+        buildPython('python')
+        pip {
+            install('cryptography==42.0.8')
+            install('zstandard==0.15.2')
+        }
+    }
+}

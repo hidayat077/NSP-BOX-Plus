@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string-array name="output_types">
+        <item>Folder</item>
+        <item>NUP</item>
+    </string-array>
+</resources>

@@ -35,3 +35,11 @@ local-linux-build/
 /android/bin/
 /android/.buildozer/
 
+# Chaquopy build
+/android-chaquopy/.gradle/
+/android-chaquopy/app/build/
+/android-chaquopy/local.properties
+/android-chaquopy/app/src/main/python/nsp_extract.py
+/android-chaquopy/app/src/main/python/nup_format.py
+/android-chaquopy/app/src/main/python/nup_tools.py
+
