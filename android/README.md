@@ -15,13 +15,11 @@ Yang **sengaja tidak dikirim** ke APK: modul packaging (`engine`, `dlc`,
 NUP tidak muncul. `prepare_build.py` hanya menyalin `nsp_extract.py`.
 
 `cryptography` (AES-ECB/CTR/XTS) dibangun dari source dengan toolchain Rust di CI.
-Modul NUP butuh `zstandard` yang belum punya resep Android, jadi tetap tidak ikut.
+`zstandard` juga ikut untuk NCA/NCZ terkompresi, memakai resep lokal
+`android/p4a_recipes/zstandard/` (backend C bundled, bukan wheel PyPI).
 
 GUI Tkinter, drag-and-drop shell Windows, dialog native, dan emulator patch
 (khusus `.exe` PE x64) juga tidak ikut — sesuai `EMULATOR_PATCH.md`.
-
-**Catatan NCZ:** ekstrak NSP dengan blok NCZ terkompresi membutuhkan `zstandard`;
-karena modul itu tidak ikut, NSP semacam itu belum bisa dibuka di APK ini.
 
 ## Cara kerja
 
