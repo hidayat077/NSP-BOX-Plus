@@ -70,11 +70,13 @@ Android SDK 36 + build-tools 36, lalu menjalankan `prepare_build.py` dan
 Aplikasi berorientasi **portrait (vertikal)** — diatur lewat `orientation = portrait`
 di `buildozer.spec`.
 
-Tanda tangan APK memakai debug keystore tetap yang disimpan sebagai GitHub Secret
-`ANDROID_DEBUG_KEYSTORE_B64` (alias `androiddebugkey`, password `android`). Workflow
-menuliskannya ke `$HOME/.android/debug.keystore` sebelum build, sehingga
-`adb install -r` bisa mengupgrade tanpa uninstall mulai dari install berikutnya.
-(Upgrade dari APK lama yang ditandatangani key acak tetap perlu uninstall sekali.)
+Tanda tangan APK memakai keystore tetap (format **JKS**) yang disimpan sebagai
+GitHub Secret `ANDROID_DEBUG_KEYSTORE_B64` (alias `androiddebugkey`, password
+`android`). Workflow menuliskannya ke `$HOME/.android/debug.keystore`, lalu build
+**release signed** lewat env `P4A_RELEASE_*` supaya p4a benar-benar memakai key itu
+(debug build diabaikan AGP). Hasilnya `adb install -r` bisa mengupgrade tanpa
+uninstall mulai dari install berikutnya. Upgrade dari APK lama yang memakai key
+acak tetap perlu uninstall sekali.
 
 Workflow meng-cache `~/.cache/pip`, download buildozer, checkout p4a, dan
 `other_builds/` (hasil kompilasi resep ~2 GB). Build pertama tetap lama;

@@ -22,6 +22,8 @@ requirements = python3,kivy,cryptography,zstandard,plyer
 
 orientation = portrait
 fullscreen = 0
+# CI builds a signed release APK with a stable key (see android.yml).
+android.release_artifact = apk
 
 android.api = 36
 android.minapi = 24

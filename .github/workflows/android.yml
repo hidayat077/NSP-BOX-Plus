@@ -90,16 +90,22 @@ jobs:
           chmod 600 "$HOME/.android/debug.keystore"
           keytool -list -v -storetype JKS -keystore "$HOME/.android/debug.keystore" \
             -storepass android -alias androiddebugkey | grep -A1 SHA256
+          cat >> "$GITHUB_ENV" <<EOF
+          P4A_RELEASE_KEYSTORE=$HOME/.android/debug.keystore
+          P4A_RELEASE_KEYALIAS=androiddebugkey
+          P4A_RELEASE_KEYSTORE_PASSWD=android
+          P4A_RELEASE_KEYALIAS_PASSWD=android
+          EOF
 
       # Re-apply the local zstandard patch even when an older build is cached.
       - name: Refresh zstandard recipe build
         run: rm -rf android/.buildozer/android/platform/build-*/other_builds/zstandard*
 
-      - name: Build debug APK
+      - name: Build signed APK
         working-directory: android
         run: |
           export APP_ANDROID_SDK_PATH="$ANDROID_SDK_ROOT"
-          buildozer -v android debug
+          buildozer -v android release
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
