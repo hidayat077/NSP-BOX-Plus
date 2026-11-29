@@ -4,9 +4,31 @@ import tempfile
 import traceback
 from pathlib import Path
 
-# Chaquopy's default tempdir may not exist; use the app-private HOME.
-if os.environ.get("HOME") and os.path.isdir(os.environ["HOME"]):
-    tempfile.tempdir = os.environ["HOME"]
+def _pick_tempdir():
+    """Find a directory where Python can really create temp files."""
+    home = os.environ.get("HOME") or ""
+    candidates = [
+        home,
+        os.path.join(home, "cache") if home else "",
+        "/data/user/0/com.nspbox.plus/cache",
+        "/data/user/0/com.nspbox.plus/files",
+        "/storage/emulated/0/Android/data/com.nspbox.plus/files",
+    ]
+    for path in candidates:
+        if not path or not os.path.isdir(path):
+            continue
+        try:
+            probe = tempfile.NamedTemporaryFile(dir=path, prefix="nspbox-", delete=True)
+            probe.close()
+            print("NSPBOX tempdir:", path, flush=True)
+            return path
+        except Exception as exc:
+            print("NSPBOX tempdir rejected", path, exc, flush=True)
+    print("NSPBOX tempdir fallback: None", flush=True)
+    return None
+
+
+tempfile.tempdir = _pick_tempdir()
 
 
 def register_fd(fd, label=None):

@@ -501,9 +501,7 @@ class NczSource(Source):
             # tempdir (app-private cache) when it is not a real directory.
             spool_dir = _SPOOL_DIR
             if sys.platform == 'android':
-                home = os.environ.get('HOME')
-                if home and os.path.isdir(home):
-                    tempfile.tempdir = home
+                # extractor.py has already chosen a verified writable tempdir.
                 spool_dir = tempfile.tempdir
             elif spool_dir and not os.path.isdir(spool_dir):
                 spool_dir = None
