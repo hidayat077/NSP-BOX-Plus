@@ -29,6 +29,9 @@
         <EditText android:id="@+id/basePath" android:layout_width="match_parent" android:layout_height="wrap_content" android:hint="Choose an NSP" android:inputType="text" />
         <Button android:id="@+id/pickBase" android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="Pick base NSP" />
 
+        <Button android:id="@+id/grantAccess" android:layout_width="wrap_content" android:layout_height="wrap_content"
+            android:text="Grant all-files access" android:layout_marginTop="8dp" />
+
         <TextView android:layout_width="match_parent" android:layout_height="wrap_content" android:text="Update NSP (optional)" android:textStyle="bold" android:paddingTop="8dp" />
         <EditText android:id="@+id/updatePath" android:layout_width="match_parent" android:layout_height="wrap_content" android:hint="Optional update NSP" android:inputType="text" />
         <Button android:id="@+id/pickUpdate" android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="Pick update NSP" />

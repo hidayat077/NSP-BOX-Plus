@@ -1,9 +1,13 @@
 package com.nspbox.plus
 
+import android.content.Intent
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
+import android.os.Environment
 import android.provider.DocumentsContract
 import android.provider.MediaStore
+import android.provider.Settings
 import android.widget.Button
 import android.widget.EditText
 import android.widget.Spinner
@@ -40,6 +44,31 @@ class MainActivity : AppCompatActivity() {
         bindPicker(R.id.pickTitle, R.id.titlePath)
 
         findViewById<Button>(R.id.extract).setOnClickListener { startExtraction() }
+        findViewById<Button>(R.id.grantAccess).setOnClickListener {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                startActivity(
+                    Intent(
+                        Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
+                        Uri.parse("package:$packageName")
+                    )
+                )
+            }
+        }
+        checkAccess()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        checkAccess()
+    }
+
+    private fun hasStorageAccess(): Boolean =
+        Build.VERSION.SDK_INT < Build.VERSION_CODES.R || Environment.isExternalStorageManager()
+
+    private fun checkAccess() {
+        val granted = hasStorageAccess()
+        findViewById<Button>(R.id.grantAccess).isEnabled = !granted
+        status(if (granted) "Ready — storage access granted" else "Grant 'All files access' to read NSPs from storage")
     }
 
     override fun onDestroy() {
@@ -111,6 +140,10 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun startExtraction() {
+        if (!hasStorageAccess()) {
+            status("Grant 'All files access' first")
+            return
+        }
         val base = text(R.id.basePath)
         if (base.isBlank()) {
             status("Choose a base NSP first")

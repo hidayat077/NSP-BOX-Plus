@@ -24,7 +24,10 @@ Kotlin converts the SAF document URI into its real filesystem path (`raw:` /
 the parent folder of the selected base NSP automatically. Only when a provider
 exposes no path at all does it fall back to a kept-open file descriptor — that
 fallback often fails on Android, so typing the path manually is more reliable.
-No file is ever copied.
+No file is ever copied. Because Android scoped storage blocks direct
+`/storage/emulated/0/...` reads, the app asks for **All files access**
+(`MANAGE_EXTERNAL_STORAGE`) via the "Grant all-files access" button; this is
+intended for sideloaded installs, not Play Store distribution.
 
 ## Build
 
