@@ -58,6 +58,13 @@ jobs:
             ${{ runner.os }}-buildozer-${{ hashFiles('android/buildozer.spec', 'android/prepare_build.py') }}-
             ${{ runner.os }}-buildozer-
 
+      - name: Expose sdkmanager at buildozer's legacy path
+        run: |
+          SDKMGR=$(find "$ANDROID_SDK_ROOT/cmdline-tools" -type f -name sdkmanager -perm -u+x | head -1)
+          test -n "$SDKMGR" || { echo "sdkmanager not found"; exit 1; }
+          mkdir -p "$ANDROID_SDK_ROOT/tools/bin"
+          ln -sf "$SDKMGR" "$ANDROID_SDK_ROOT/tools/bin/sdkmanager"
+
       - name: Prepare UI-free core
         working-directory: android
         run: python prepare_build.py
