@@ -79,6 +79,10 @@ jobs:
         working-directory: android
         run: python prepare_build.py
 
+      # Re-apply the local zstandard patch even when an older build is cached.
+      - name: Refresh zstandard recipe build
+        run: rm -rf android/.buildozer/android/platform/build-*/other_builds/zstandard*
+
       - name: Build debug APK
         working-directory: android
         run: |

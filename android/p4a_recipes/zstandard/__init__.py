@@ -18,8 +18,6 @@ class ZstandardRecipe(CompiledComponentsPythonRecipe):
     patches = ['fix_py39compat.patch']
     call_hostpython_via_targetpython = False
     install_in_hostpython = False
-    # The cffi backend would need cffi at runtime; the C backend is enough.
-    setup_extra_args = ['--no-cffi-backend']
 
     def get_recipe_env(self, arch=None, **kwargs):
         arch = arch or self.filtered_archs[0]

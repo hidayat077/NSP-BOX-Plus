@@ -8,3 +8,9 @@
 +            py39compat = None
      if py39compat:
          py39compat.add_ext_suffix = lambda vars: None
+@@ -76,4 +76,4 @@
+ WARNINGS_AS_ERRORS = False
+ C_BACKEND = True
+-CFFI_BACKEND = True
++CFFI_BACKEND = False
+ RUST_BACKEND = False
