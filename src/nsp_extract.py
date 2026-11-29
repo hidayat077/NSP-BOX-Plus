@@ -893,10 +893,14 @@ def build_jobs(base_c, update_c, dlc_containers, keys, exefs, romfs, control, dl
             elif base_rom is not None:
                 img = base_prog.open_data(base_rom)
             else:
-                raise ExtractError('RomFS section not found')
-            for name, off, size in romfs_entries(img):
-                check_cancel(cancel)
-                jobs.append((f'romfs/{safe_name(name)}', img, off, size))
+                # Some dumps ship only ExeFS + Control (no RomFS section).
+                # Keep the rest of the extraction instead of failing outright.
+                errors.append('No RomFS section in base or update program NCA')
+                img = None
+            if img is not None:
+                for name, off, size in romfs_entries(img):
+                    check_cancel(cancel)
+                    jobs.append((f'romfs/{safe_name(name)}', img, off, size))
 
         if control:
             controls = [n for n in all_ncas if n.content_type == Nca.CONTROL]
