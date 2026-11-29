@@ -93,5 +93,7 @@ def run(base, update="", prod="", title="", output_dir="", filename="", mode="Fo
             )
         return "Done: " + output
     except Exception as exc:
-        detail = traceback.format_exc().strip().splitlines()
+        full = traceback.format_exc()
+        print("NSPBOX EXCEPTION\n" + full, flush=True)
+        detail = full.strip().splitlines()
         return "Error: {}: {}\n{}".format(type(exc).__name__, exc, detail[-2] if len(detail) > 1 else "")
