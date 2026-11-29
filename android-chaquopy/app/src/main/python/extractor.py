@@ -1,7 +1,12 @@
 """Bridge from the Kotlin UI to the shared nsp_extract core."""
 import os
+import tempfile
 import traceback
 from pathlib import Path
+
+# Chaquopy's default tempdir may not exist; use the app-private HOME.
+if os.environ.get("HOME") and os.path.isdir(os.environ["HOME"]):
+    tempfile.tempdir = os.environ["HOME"]
 
 
 def register_fd(fd, label=None):

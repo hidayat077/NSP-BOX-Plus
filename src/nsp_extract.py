@@ -500,9 +500,12 @@ class NczSource(Source):
             # path may not be usable for temp files. Fall back to the default
             # tempdir (app-private cache) when it is not a real directory.
             spool_dir = _SPOOL_DIR
-            if sys.platform == 'android' or (spool_dir and not os.path.isdir(spool_dir)):
-                # Use the app-private tempdir on Android: external paths may
-                # exist but still refuse O_EXCL temp-file creation.
+            if sys.platform == 'android':
+                home = os.environ.get('HOME')
+                if home and os.path.isdir(home):
+                    tempfile.tempdir = home
+                spool_dir = tempfile.tempdir
+            elif spool_dir and not os.path.isdir(spool_dir):
                 spool_dir = None
             spool = tempfile.SpooledTemporaryFile(max_size=64 * 1024 * 1024, dir=spool_dir)
             try:
