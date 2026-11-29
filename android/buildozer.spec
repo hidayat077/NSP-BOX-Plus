@@ -23,6 +23,8 @@ fullscreen = 0
 
 android.api = 36
 android.minapi = 24
+# 64-bit only: halves build time and cache size. All modern Android devices are arm64.
+android.archs = arm64-v8a
 # Filled by .github/workflows/android.yml on the runner; empty = buildozer-managed.
 android.sdk_path =
 android.permissions = READ_EXTERNAL_STORAGE,WRITE_EXTERNAL_STORAGE
