@@ -66,11 +66,8 @@ jobs:
             android/.buildozer/android/platform/build-*/dists
             ~/.gradle/caches
             ~/.gradle/wrapper
-          key: >-
-            ${{ runner.os }}-buildozer-${{ hashFiles('android/buildozer.spec', 'android/prepare_build.py') }}-${{ github.sha }}
-          restore-keys: |
-            ${{ runner.os }}-buildozer-${{ hashFiles('android/buildozer.spec', 'android/prepare_build.py') }}-
-            ${{ runner.os }}-buildozer-
+          key: ${{ runner.os }}-buildozer-v1
+          restore-keys: ${{ runner.os }}-buildozer-
 
       - name: Expose sdkmanager at buildozer's legacy path
         run: |
