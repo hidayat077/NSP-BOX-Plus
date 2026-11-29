@@ -31,6 +31,11 @@ jobs:
         with:
           packages: 'platform-tools platforms;android-36 build-tools;36.0.0'
 
+      # The cryptography recipe is compiled with Rust for Android.
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android
+
       - name: Install native build prerequisites
         run: |
           sudo apt-get update -qq

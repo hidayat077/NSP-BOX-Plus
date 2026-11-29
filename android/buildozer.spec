@@ -16,9 +16,9 @@ version = 0.1.0
 # Kivy UI + the portable packaging core. zstandard/cryptography/Pillow are
 # C-extension wheels and are the most likely build blockers on Android;
 # python-for-android recipes are used when a wheel is unavailable.
-# zstandard/cryptography have no usable Android wheels here; NUP and encrypted
-# extraction are disabled in this build (see android/README.md).
-requirements = python3,kivy,pillow,plyer
+# zstandard has no Android recipe, so NUP stays disabled. cryptography is built
+# from source with the Rust recipe for the encrypted-NSP Extract tab.
+requirements = python3,kivy,pillow,cryptography,plyer
 
 orientation = landscape
 fullscreen = 0
@@ -34,6 +34,8 @@ android.permissions = READ_EXTERNAL_STORAGE,WRITE_EXTERNAL_STORAGE
 # Pin p4a so the cached toolchain stays valid between CI runs.
 p4a.branch = develop
 p4a.commit = 9562d1b4
+# cryptography has no prebuilt Android wheel; skip the pip dry-run check.
+p4a.extra_args = --skip-prebuilt
 
 [buildozer]
 
