@@ -499,12 +499,10 @@ class NczSource(Source):
             # The preferred spool dir is beside the output, but on Android that
             # path may not be usable for temp files. Fall back to the default
             # tempdir (app-private cache) when it is not a real directory.
-            spool_dir = _SPOOL_DIR
-            if sys.platform == 'android':
-                # extractor.py has already chosen a verified writable tempdir.
-                spool_dir = tempfile.tempdir
-            elif spool_dir and not os.path.isdir(spool_dir):
-                spool_dir = None
+            # Always use Python's verified writable tempdir. Chaquopy reports
+            # sys.platform == 'linux', so platform checks cannot detect it, and
+            # external-storage paths may exist while refusing O_EXCL temp files.
+            spool_dir = tempfile.tempdir or _SPOOL_DIR
             print('NSPBOX spool dir:', spool_dir, 'tempdir:', tempfile.tempdir, flush=True)
             spool = tempfile.SpooledTemporaryFile(max_size=64 * 1024 * 1024, dir=spool_dir)
             try:
