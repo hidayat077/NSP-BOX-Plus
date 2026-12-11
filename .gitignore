@@ -42,4 +42,5 @@ local-linux-build/
 /android-chaquopy/app/src/main/python/nsp_extract.py
 /android-chaquopy/app/src/main/python/nup_format.py
 /android-chaquopy/app/src/main/python/nup_tools.py
+/android-chaquopy/app/src/main/python/container_format.py
 

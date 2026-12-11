@@ -1,5 +1,11 @@
 # Release notes
 
+## Unreleased
+
+- Retail NSP extraction and NSP → NUP/NSP conversion now understand compressed NCA data levels (BKTR compression table with LZ4, zero and uncompressed entries). Games whose RomFS tables live beyond the physical data level no longer fail with `Read past end of patch data` / `Read past end of section`. `lz4` is used when installed, with a pure-Python fallback.
+- Sparse NCA sections are read too: the BKTR indirect table maps virtual ranges to packed pieces or zero fills, and each stored piece is decrypted at its virtual position. Compact base games whose program NCA is smaller than its declared section sizes no longer fail with `Read outside source bounds`.
+- Android (Chaquopy) 0.2.1: retail DLC `.nsp` files can be converted in batch (multi-select) into a dump folder (`dlc/<title ID>/<version>/romfs`), one `.nup` of add-on packages, or plaintext add-on NSPs, using your own prod/title keys. The app got a modern Material UI (Game/DLC modes, cards, chips for selected DLC, pinned action bar with progress), and first-run setup now asks for all-files access and keys once; keys and choices persist between launches.
+
 ## 4.0.1 — 2026-11-25
 
 - Cancellation now interrupts NSZ/NCZ decompression immediately, in both block and streamed NCZ layouts. Large block NCZ files also use precomputed block offsets instead of re-summing the size table on every read.

@@ -4,8 +4,8 @@ Needs your own prod.keys (and title.keys or the NSP's tickets). Plaintext NSPs
 need no keys. This is a Python port of the NCA/PFS0/RomFS/BKTR reader logic; it
 does not include Nintendo code, keys or content.
 """
-# shortcut: retail NSP/NSZ/XCI, common tickets, BKTR updates and DLC only; XCZ,
-# NCA0, AES-XTS sections, sparse/compressed NCAs and personalised tickets are not
+# shortcut: retail NSP/NSZ/XCI, common tickets, BKTR updates, compressed and sparse
+# levels, and DLC only; XCZ, NCA0, AES-XTS sections and personalised tickets are not
 # handled. Non-block NCZ is decompressed into a spooled temp file once per read
 # pass; block NCZ (the common form) is decompressed per block without a temp file.
 from pathlib import Path
@@ -42,6 +42,10 @@ def check_cancel(cancel):
 
 def u8(buf, off):
     return buf[off]
+
+
+def u16(buf, off):
+    return struct.unpack_from('<H', buf, off)[0]
 
 
 def u32(buf, off):
@@ -242,6 +246,48 @@ class PatchedSource(Source):
         return bytes(out)
 
 
+class ZeroSource(Source):
+    """A range with no stored bytes (an empty sparse table): the logical bytes are zero."""
+    def read(self, pos, size):
+        if pos < 0 or size < 0 or pos + size > self.size:
+            raise ExtractError('Read past end of zero-filled section')
+        return bytes(size)
+
+
+class SparseSource(Source):
+    """Virtual view of a sparse NCA section: a BKTR indirect table maps each virtual
+    range to packed bytes in the file (storage 0) or to zeros (storage 1). Stored pieces
+    were encrypted at their *virtual* position; a zero range has no ciphertext and stays
+    zero, so decryption is done per stored piece here rather than over the whole view."""
+    def __init__(self, base, key, upper, abs_start, phys_start, virt, phys, storages, size):
+        super().__init__(size)
+        self.base, self.key, self.upper, self.abs_start = base, key, upper, abs_start
+        self.phys_start, self.virt, self.phys, self.storages = phys_start, virt, phys, storages
+
+    def read(self, pos, size):
+        if pos < 0 or size < 0 or pos + size > self.size:
+            raise ExtractError('Read past end of sparse section')
+        out = bytearray()
+        while size:
+            i = floor_index(self.virt, pos)
+            end = self.virt[i + 1] if i + 1 < len(self.virt) else self.size
+            n = min(size, end - pos)
+            if n <= 0:
+                raise ExtractError('Corrupt sparse table')
+            delta = pos - self.virt[i]
+            store = self.storages[i]
+            if store == 0:
+                piece = Slice(self.base, self.phys_start + self.phys[i], end - self.virt[i])
+                out += CtrSource(piece, self.key, self.upper, self.abs_start + self.virt[i]).read(delta, n)
+            elif store == 1:
+                out += bytes(n)
+            else:
+                raise ExtractError('Unsupported sparse storage index ' + str(store))
+            pos += n
+            size -= n
+        return bytes(out)
+
+
 def floor_index(values, v):
     lo, hi = 0, len(values) - 1
     while lo < hi:
@@ -251,6 +297,153 @@ def floor_index(values, v):
         else:
             hi = mid - 1
     return lo
+
+
+def lz4_block(data, expected):
+    """Decompress a raw LZ4 block. Uses the lz4 package when available."""
+    try:
+        import lz4.block
+        out = lz4.block.decompress(data, uncompressed_size=expected)
+        if len(out) != expected:
+            raise ExtractError('LZ4 block decompressed to an unexpected size')
+        return out
+    except ImportError:
+        pass
+    out = bytearray()
+    pos = 0
+    total = len(data)
+    while pos < total:
+        token = data[pos]
+        pos += 1
+        literal = token >> 4
+        if literal == 15:
+            while True:
+                if pos >= total:
+                    raise ExtractError('Corrupt LZ4 block')
+                more = data[pos]
+                pos += 1
+                literal += more
+                if more != 255:
+                    break
+        if pos + literal > total:
+            raise ExtractError('Corrupt LZ4 block')
+        out += data[pos:pos + literal]
+        pos += literal
+        if pos == total:
+            break
+        if pos + 2 > total:
+            raise ExtractError('Corrupt LZ4 block')
+        distance = data[pos] | (data[pos + 1] << 8)
+        pos += 2
+        match = token & 15
+        if match == 15:
+            while True:
+                if pos >= total:
+                    raise ExtractError('Corrupt LZ4 block')
+                more = data[pos]
+                pos += 1
+                match += more
+                if more != 255:
+                    break
+        match += 4
+        if distance == 0 or distance > len(out):
+            raise ExtractError('Corrupt LZ4 block')
+        start = len(out) - distance
+        for _ in range(match):
+            out.append(out[start])
+            start += 1
+    if len(out) != expected:
+        raise ExtractError('LZ4 block decompressed to an unexpected size')
+    return bytes(out)
+
+
+class CompressedSource(Source):
+    """Decompressed view of a compressed NCA data level.
+
+    A compressed level carries a BKTR bucket tree of 0x18-byte entries inside
+    itself. Each entry maps a range of the *decompressed* image to bytes in
+    the verified level: type 0 copies them, type 1 is a run of zeros and
+    type 3 is a raw LZ4 block.
+    """
+    NONE, ZEROS, LZ4 = 0, 1, 3
+    MAX_LZ4 = 1 << 20
+    NODE = 0x4000
+    HEADER = 0x10
+    ENTRY = 0x18
+
+    def __init__(self, base, info):
+        table_off, table_size = u64(info, 0), u64(info, 8)
+        if info[0x10:0x14] != b'BKTR':
+            raise ExtractError('Invalid compression table magic')
+        count = u32(info, 0x18)
+        per_set = (self.NODE - self.HEADER) // self.ENTRY
+        offsets_per_node = (self.NODE - self.HEADER) // 8
+        sets = (count + per_set - 1) // per_set
+        n = (sets + offsets_per_node - 1) // offsets_per_node
+        l2 = 0 if sets <= offsets_per_node else (
+            (sets - (offsets_per_node - (n - 1)) + offsets_per_node - 1) // offsets_per_node)
+        node_storage = self.NODE * (l2 + 1)
+        if (node_storage + sets * self.NODE > table_size
+                or table_off + table_size > base.size):
+            raise ExtractError('Compression table out of range')
+        l1 = base.read(table_off, self.NODE)
+        size = u64(l1, 8)
+        entries = []
+        seen = 0
+        for si in range(sets):
+            node = base.read(table_off + node_storage + si * self.NODE, self.NODE)
+            n = u32(node, 4)
+            if n > per_set:
+                raise ExtractError('Corrupt compression table')
+            for k in range(n):
+                e = node[self.HEADER + k * self.ENTRY:self.HEADER + (k + 1) * self.ENTRY]
+                entries.append((u64(e, 0), u64(e, 8), e[0x10], u32(e, 0x14)))
+                seen += 1
+                if seen == count:
+                    break
+            if seen == count:
+                break
+        if seen != count or not entries or entries[0][0] != 0:
+            raise ExtractError('Corrupt compression table')
+        self.base, self.entries, self.size = base, entries, size
+        self.virts = [e[0] for e in entries]
+        self._cache = (-1, b'')
+
+    def _expanded(self, i, length):
+        if self._cache[0] == i:
+            return self._cache[1]
+        _, phys, kind, packed_size = self.entries[i]
+        if length > self.MAX_LZ4 or packed_size > self.MAX_LZ4:
+            raise ExtractError('LZ4 entry too large')
+        if length > (packed_size + 1) * 255:
+            raise ExtractError('Corrupt LZ4 entry')
+        data = lz4_block(self.base.read(phys, packed_size), length)
+        self._cache = (i, data)
+        return data
+
+    def read(self, pos, size):
+        if pos < 0 or size < 0 or pos + size > self.size:
+            raise ExtractError('Read past end of decompressed image')
+        out = bytearray()
+        done = 0
+        while done < size:
+            at = pos + done
+            i = floor_index(self.virts, at)
+            virt, phys, kind, _ = self.entries[i]
+            end = self.entries[i + 1][0] if i + 1 < len(self.entries) else self.size
+            take = min(size - done, end - at)
+            skip = at - virt
+            if kind == self.NONE:
+                out += self.base.read(phys + skip, take)
+            elif kind == self.ZEROS:
+                out += bytes(take)
+            elif kind == self.LZ4:
+                data = self._expanded(i, end - virt)
+                out += data[skip:skip + take]
+            else:
+                raise ExtractError('Unsupported compression type ' + str(kind))
+            done += take
+        return bytes(out)
 
 
 # --------------------------------------------------------------------------- keys
@@ -719,10 +912,19 @@ class Nca:
         self.rights_id = bytes(head[0x230:0x240])
         self.key_area = bytes(head[0x300:0x340])
         self.sections = []
+        self.compression = {}
+        self.sparse = {}
         for i in range(4):
             start = u32(head, 0x240 + i * 16) * 0x200
             end = u32(head, 0x244 + i * 16) * 0x200
-            self.sections.append(Section(i, start, end, bytes(head[0x400 + i * 0x200:0x600 + i * 0x200])))
+            fsh = bytes(head[0x400 + i * 0x200:0x600 + i * 0x200])
+            self.sections.append(Section(i, start, end, fsh))
+            info = fsh[0x178:0x1a0]
+            if u64(info, 0) and u64(info, 8) and info[0x10:0x14] == b'BKTR':
+                self.compression[i] = info
+            sparse = fsh[0x148:0x178]
+            if u16(sparse, 0x28):   # SparseInfo.Generation: 0 means no sparse layer
+                self.sparse[i] = sparse
         self._content_key = None
 
     def has_rights_id(self):
@@ -759,9 +961,42 @@ class Nca:
     def _upper(section):
         return bytes(section.header[0x140 + 7 - i] for i in range(8))
 
+    def _sparse_view(self, section, info):
+        """Decrypt the sparse BKTR table, map its virtual ranges to the packed pieces,
+        and expose the section as a CTR source whose counter advances with the *virtual*
+        offset (the bytes were encrypted at their logical place in the full NCA)."""
+        table_off, table_size = u64(info, 0), u64(info, 8)
+        phys_start = u64(info, 0x20)
+        gen = u16(info, 0x28)
+        if info[0x10:0x14] != b'BKTR':
+            raise ExtractError(self.name + ': invalid sparse table header')
+        if not table_size or not u32(info, 0x18):   # no stored pieces: the whole section is zeros
+            return ZeroSource(section.size)
+        table_abs = phys_start + table_off
+        if table_abs + table_size > self.source.size:
+            raise ExtractError(self.name + ': sparse table out of range')
+        upper = bytearray(self._upper(section))
+        upper[4:8] = (gen << 16).to_bytes(4, 'big')   # generation field of the AES-CTR upper IV
+        table = CtrSource(self.source.slice(table_abs, table_size), self.content_key(), bytes(upper), table_abs)
+        count = u32(info, 0x18)   # SparseInfo's BKTR header: EntryCount
+        entries = self._read_tree(table, 0, table_size, 0x14, count)   # {virt, phys, storage}
+        virt = [u64(e, 0) for e in entries]
+        phys = [u64(e, 8) for e in entries]
+        stor = [u32(e, 16) for e in entries]
+        size = u64(table.read(0, 0x10), 8)   # the tree's end offset = virtual section size
+        if not size or virt[0] != 0 or any(b <= a for a, b in zip(virt, virt[1:])):
+            raise ExtractError(self.name + ': corrupt sparse bucket tree')
+        return SparseSource(self.source, self.content_key(), self._upper(section),
+                            section.start, phys_start, virt, phys, stor, size)
+
     def open_section(self, section):
         if section is None or not section.exists:
             raise ExtractError(self.name + ': section missing')
+        sparse = self.sparse.get(section.index)
+        if sparse:
+            if section.enc_type not in (0, self.ENC_CTR):
+                raise ExtractError(self.name + ': sparse section with encryption ' + str(section.enc_type) + ' is not supported')
+            return self._sparse_view(section, sparse)
         raw = self.source.slice(section.start, section.size)
         if section.enc_type == self.ENC_NONE:
             return raw
@@ -782,7 +1017,11 @@ class Nca:
             raise ExtractError(self.name + ': unsupported hash layout ' + str(section.hash_type))
         if off < 0 or size <= 0 or off + size > section.size:
             raise ExtractError(self.name + ': corrupt section layout')
-        return decrypted.slice(off, size)
+        level = decrypted.slice(off, size)
+        info = self.compression.get(section.index)
+        if info:
+            return CompressedSource(level, info)
+        return level
 
     def open_patched_romfs(self, patch, base_section):
         h = patch.header
@@ -820,7 +1059,11 @@ class Nca:
             off, size = u64(h, 0x90), u64(h, 0x98)
         else:
             raise ExtractError(self.name + ': unsupported hash layout ' + str(section.hash_type))
-        return decrypted.slice(off, size)
+        level = decrypted.slice(off, size)
+        info = self.compression.get(section.index)
+        if info:
+            return CompressedSource(level, info)
+        return level
 
     @staticmethod
     def _read_tree(source, off, size, entry_size, count):
@@ -1099,6 +1342,243 @@ def build_nup_packages(title_id, jobs, ncas, cancel=None):
         packages.append(nup_format.Package(tid, version, 2, dlc_files,
                                            {'romfs'}, nup_tools.metadata_for(dlc_files)))
     return packages
+
+
+def read_cnmt(nca):
+    """(title_id, version, cnmt_type, application_id) of a META NCA's .cnmt, or None."""
+    section = nca.section(Nca.PFS)
+    if section is None:
+        return None
+    image = nca.open_data(section)
+    for name, off, size in pfs_entries(image):
+        if not name.lower().endswith('.cnmt'):
+            continue
+        head = image.read(off, min(size, 0x40))
+        if len(head) < 0x14:
+            continue
+        title_id, version, cnmt_type = u64(head, 0), u32(head, 8), u8(head, 12)
+        extra = u16(head, 14)
+        app_id = u64(head, 0x20) if extra >= 8 and len(head) >= 0x28 else 0
+        if cnmt_type == 0x82 and not app_id:
+            app_id = title_id & ~0x1fff
+        return {'title_id': title_id, 'version': version, 'type': cnmt_type, 'app_id': app_id}
+    return None
+
+
+def container_cnmt(container, keys, errors=None, cancel=None):
+    """Decrypt a container's NCAs; return (cnmt info, ncas) of its first META record."""
+    container.import_tickets(keys)
+    ncas = container.ncas(keys, errors, cancel)
+    for n in ncas:
+        if n.content_type == Nca.META:
+            info = read_cnmt(n)
+            if info:
+                return info, ncas
+    detail = (' · ' + errors[0]) if errors else ''
+    raise ExtractError(container.path.name + ': no readable content metadata (wrong or missing keys?)' + detail)
+
+
+def probe_container(path, prod_keys=None, title_keys=None):
+    """Classify one NSP/XCI/NCA file: {'kind': 'addon'|'application'|'other', 'title_id', 'version', 'app_id'}."""
+    keys = Keys.load(prod_keys, title_keys)
+    container = Container(path)
+    try:
+        info, _ = container_cnmt(container, keys, [])
+        kind = 'addon' if info['type'] == 0x82 else 'application' if info['type'] == 0x80 else 'other'
+        return {'kind': kind, 'title_id': info['title_id'], 'version': info['version'], 'app_id': info['app_id']}
+    finally:
+        container.close()
+
+
+def _open_dlc(path, keys, errors, cancel=None):
+    """(container, cnmt info, jobs) of one add-on container; the caller closes the container."""
+    container = Container(path)
+    try:
+        info, ncas = container_cnmt(container, keys, errors, cancel)
+        if info['type'] != 0x82:
+            raise ExtractError(f"{Path(path).name}: not an add-on package (content meta type 0x{info['type']:02x})")
+        jobs = []
+        for n in ncas:
+            if n.content_type not in (Nca.DATA, Nca.PUBLIC_DATA):
+                continue
+            section = n.section(Nca.ROMFS)
+            if section is None:
+                continue
+            img = n.open_data(section)
+            prefix = f"dlc/{info['title_id']:016X}/romfs/"
+            for name, off, size in romfs_entries(img):
+                check_cancel(cancel)
+                jobs.append((prefix + safe_name(name), img, off, size))
+        if not jobs:
+            raise ExtractError(f"{Path(path).name}: add-on has no RomFS data")
+        return container, info, jobs
+    except BaseException:
+        container.close()
+        raise
+
+
+def extract_dlc(paths, output, prod_keys=None, title_keys=None,
+                notify=lambda *a: None, cancel=None):
+    """Extract retail add-on NSPs into a new dump folder (dlc/<title ID>/<version>/romfs/...)."""
+    global _SPOOL_DIR
+    output = Path(output).absolute()
+    _SPOOL_DIR = str(output.parent)
+    if output.exists():
+        raise ExtractError('Choose a new output folder; existing files are never overwritten.')
+    check_cancel(cancel)
+    output.parent.mkdir(parents=True, exist_ok=True)
+    notify('Loading keys', 0)
+    keys = Keys.load(prod_keys, title_keys)
+    stage = Path(tempfile.mkdtemp(prefix='.nsp-extract-', dir=output.parent))
+    opened, committed = [], False
+    try:
+        all_jobs, dlcs, total = [], [], 0
+        for item in paths:
+            container, info, jobs = _open_dlc(item, keys, [], cancel)
+            opened.append(container)
+            prefix = f"dlc/{info['title_id']:016X}/romfs/"
+            ver_prefix = f"dlc/{info['title_id']:016X}/{info['version']}/romfs/"
+            size = sum(j[3] for j in jobs)
+            all_jobs.extend((ver_prefix + rel[len(prefix):], src, off, sz) for rel, src, off, sz in jobs)
+            total += size
+            dlcs.append({'title_id': f"{info['title_id']:016X}", 'version': info['version'],
+                         'files': len(jobs), 'size': size})
+        if not all_jobs:
+            raise ExtractError('Nothing to extract')
+        notify(f'Extracting files · {len(all_jobs):,} files', 1)
+        done = 0
+        for rel, source, off, size in all_jobs:
+            check_cancel(cancel)
+            dest = stage / safe_name(rel)
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            with dest.open('wb') as out:
+                pos = 0
+                while pos < size:
+                    check_cancel(cancel)
+                    n = min(CHUNK, size - pos)
+                    out.write(source.read(off + pos, n))
+                    pos += n
+                    done += n
+                    notify(f'Extracting files · {rel}', 1 + 98 * done / max(total, 1))
+        notify('Finalizing', 99)
+        stage.rename(output)
+        committed = True
+        notify('Extraction complete', 100)
+        return {'output': str(output), 'dlcs': dlcs, 'files': len(all_jobs), 'size': total}
+    finally:
+        for c in opened:
+            c.close()
+        if not committed and stage.exists():
+            shutil.rmtree(stage, ignore_errors=True)
+
+
+def nsp_to_nup_dlc(paths, output, prod_keys=None, title_keys=None,
+                   notify=lambda *a: None, cancel=None):
+    """Pack retail add-on NSPs straight into one NUP of add-on packages (no base package)."""
+    import nup_format
+    import nup_tools
+
+    global _SPOOL_DIR
+    output = Path(output).absolute()
+    _SPOOL_DIR = str(output.parent)
+    if output.suffix.lower() != '.nup':
+        raise ExtractError('NUP output must end in .nup')
+    if output.exists():
+        raise ExtractError('Choose a new output file; existing files are never overwritten.')
+    check_cancel(cancel)
+    notify('Loading keys', 0)
+    keys = Keys.load(prod_keys, title_keys)
+    opened, packages, dlcs, total_files = [], [], [], 0
+    try:
+        for item in paths:
+            container, info, jobs = _open_dlc(item, keys, [], cancel)
+            opened.append(container)
+            prefix = f"dlc/{info['title_id']:016X}/romfs/"
+            files = {}
+            for rel, source, off, size in jobs:
+                check_cancel(cancel)
+                files[rel[len(prefix):]] = nup_format.Source(
+                    size, lambda s=source, o=off, n=size: _Reader(s, o, n))
+            packages.append(nup_format.Package(info['title_id'], info['version'], 2, files,
+                                               {'romfs'}, nup_tools.metadata_for(files)))
+            total_files += len(jobs)
+            dlcs.append({'title_id': f"{info['title_id']:016X}", 'version': info['version'],
+                         'files': len(jobs), 'size': sum(j[3] for j in jobs)})
+        if not packages:
+            raise ExtractError('Nothing to convert')
+        notify(f'Building packages · {total_files:,} files', 1)
+
+        def packing(stage, value):
+            notify(stage, 2 + value * 0.98)
+
+        result = nup_format.pack(packages, output, level=0, notify=packing, cancel=cancel)
+        result['dlcs'] = dlcs
+        return result
+    finally:
+        for c in opened:
+            c.close()
+
+
+def nsp_to_nsp_dlc(path, output_dir, prod_keys=None, title_keys=None,
+                   notify=lambda *a: None, cancel=None):
+    """Decrypt one retail add-on NSP into a plaintext NSP Box add-on .nsp in output_dir."""
+    import hashlib
+    import uuid
+    import container_format as fmt
+
+    global _SPOOL_DIR
+    output_dir = Path(output_dir).absolute()
+    _SPOOL_DIR = str(output_dir)
+    check_cancel(cancel)
+    notify('Loading keys', 0)
+    keys = Keys.load(prod_keys, title_keys)
+    container, info, jobs = _open_dlc(path, keys, [], cancel)
+    try:
+        tid = info['title_id']
+        output = output_dir / f'{tid:016X}.nsp'
+        if output.exists():
+            raise ExtractError('Output already exists; choose another folder: ' + output.name)
+        output_dir.mkdir(parents=True, exist_ok=True)
+        fmt.configure(cancel, lambda done, total: notify('Building NSP integrity trees',
+                                                        2 + 40 * done / max(total, 1)))
+        prefix = f"dlc/{tid:016X}/romfs/"
+        entries = [(rel[len(prefix):], size, fmt.View(src, off, size))
+                   for rel, src, off, size in jobs]
+        data = fmt.nca([fmt.romfs_section(fmt.romfs(None, [], entries=entries))], tid, 4, 0)
+        digest = data.digest()
+        cnmt = bytearray(0x20)
+        struct.pack_into('<QIBBHHH', cnmt, 0, tid, info['version'], 0x82, 0, 0x18, 1, 0)
+        cnmt += struct.pack('<QIB3xQ', info['app_id'], 0, 0, 0)
+        cnmt += digest + digest[:16] + data.size.to_bytes(6, 'little') + bytes([2, 0])
+        cnmt += fmt.sha(cnmt)
+        meta = fmt.nca([fmt.pfs_section(fmt.filesystem(
+            [(f'AddOnContent_{tid:016x}.cnmt', bytes(cnmt))]))], tid, 1, 0)
+        image = fmt.package([(digest[:16].hex() + '.nca', data),
+                             (meta.digest()[:16].hex() + '.cnmt.nca', meta)])
+        notify('Writing NSP', 45)
+        temp = output.parent / (output.name + '.' + uuid.uuid4().hex[:10] + '.partial')
+        digest256, done, committed = hashlib.sha256(), 0, False
+        try:
+            with temp.open('xb') as out:
+                for block in image.chunks(4 * 1024 * 1024):
+                    check_cancel(cancel)
+                    out.write(block)
+                    digest256.update(block)
+                    done += len(block)
+                    notify('Writing NSP', 45 + 55 * done / max(image.size, 1))
+                out.flush()
+                os.fsync(out.fileno())
+            temp.rename(output)
+            committed = True
+        finally:
+            if not committed and temp.exists():
+                temp.unlink()
+        notify('NSP ready', 100)
+        return {'output': str(output), 'title_id': f'{tid:016X}', 'version': info['version'],
+                'app_id': f"{info['app_id']:016X}", 'size': image.size,
+                'sha256': digest256.hexdigest()}
+    finally:
+        container.close()
 
 
 def nsp_to_nup(path, output, prod_keys=None, title_keys=None, update=None, dlc=(),

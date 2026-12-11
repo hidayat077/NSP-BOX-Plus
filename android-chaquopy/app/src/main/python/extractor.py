@@ -31,6 +31,91 @@ def _pick_tempdir():
 tempfile.tempdir = _pick_tempdir()
 
 
+def run_dlc(files, prod="", title="", output_dir="", filename="", mode="Folder"):
+    """Convert retail add-on (.nsp) files to a dump folder, one .nup, or plaintext .nsp files."""
+    import nsp_extract
+
+    def optional(value):
+        value = (value or "").strip()
+        return value or None
+
+    def base_name(path):
+        return os.path.basename(str(path))
+
+    chosen = [str(f).strip() for f in (files or []) if str(f).strip()]
+    if not chosen:
+        return "Choose at least one retail DLC NSP first"
+    for label, value in (("Prod keys", prod), ("Title keys", title)):
+        value = (value or "").strip()
+        if value and not os.path.exists(value):
+            return "{} not found: {}".format(label, value)
+
+    out_dir = (output_dir or "").strip()
+    if not out_dir:
+        out_dir = os.path.dirname(chosen[0]) if os.path.exists(chosen[0]) else (os.environ.get("HOME") or ".")
+    Path(out_dir).mkdir(parents=True, exist_ok=True)
+
+    lines, addons = [], []
+    for path in chosen:
+        if not os.path.exists(path):
+            lines.append("FAILED {}: not found".format(base_name(path)))
+            continue
+        try:
+            info = nsp_extract.probe_container(
+                path, prod_keys=optional(prod), title_keys=optional(title))
+        except Exception as exc:
+            lines.append("FAILED {}: {}".format(base_name(path), exc))
+            continue
+        if info["kind"] != "addon":
+            lines.append("SKIPPED {}: not an add-on package ({})".format(base_name(path), info["kind"]))
+            continue
+        addons.append(path)
+    if not addons:
+        lines.append("No retail DLC NSP could be converted.")
+        return "\n".join(lines)
+
+    try:
+        if mode == "NSP":
+            for path in addons:
+                try:
+                    r = nsp_extract.nsp_to_nsp_dlc(
+                        path, out_dir,
+                        prod_keys=optional(prod), title_keys=optional(title), notify=_notify)
+                    lines.append("DLC {} v{} -> {}".format(
+                        r["title_id"], r["version"], base_name(r["output"])))
+                except Exception as exc:
+                    lines.append("FAILED {}: {}".format(base_name(path), exc))
+        elif mode == "NUP":
+            name = (filename or "").strip() or Path(addons[0]).stem
+            if not name.lower().endswith(".nup"):
+                name += ".nup"
+            output = Path(out_dir) / name
+            stem, suffix, n = output.stem, output.suffix, 2
+            while output.exists():
+                output = output.with_name("{}-{}{}".format(stem, n, suffix))
+                n += 1
+            result = nsp_extract.nsp_to_nup_dlc(
+                addons, str(output),
+                prod_keys=optional(prod), title_keys=optional(title), notify=_notify)
+            for d in result["dlcs"]:
+                lines.append("DLC {} v{}: {} files -> {}".format(
+                    d["title_id"], d["version"], d["files"], output.name))
+        else:
+            name = (filename or "").strip() or "ExtractedDLC"
+            output = Path(out_dir) / name
+            result = nsp_extract.extract_dlc(
+                addons, str(output),
+                prod_keys=optional(prod), title_keys=optional(title), notify=_notify)
+            for d in result["dlcs"]:
+                lines.append("DLC {} v{}: {} files -> {}".format(
+                    d["title_id"], d["version"], d["files"], output))
+    except Exception as exc:
+        full = traceback.format_exc()
+        print("NSPBOX DLC EXCEPTION\n" + full, flush=True)
+        lines.append("Error: {}: {}".format(type(exc).__name__, exc))
+    return "\n".join(lines)
+
+
 def register_fd(fd, label=None):
     """Return a path Python can open for a descriptor held by Kotlin."""
     return "/proc/self/fd/{}".format(int(fd))
@@ -74,6 +159,18 @@ def run(base, update="", prod="", title="", output_dir="", filename="", mode="Fo
                 name += ".nup"
             output = str(Path(out_dir) / name)
             nsp_extract.nsp_to_nup(
+                base,
+                output,
+                update=optional(update),
+                prod_keys=optional(prod),
+                title_keys=optional(title),
+                notify=_notify,
+            )
+        elif mode == "NSP":
+            if not name.lower().endswith(".nsp"):
+                name += ".nsp"
+            output = str(Path(out_dir) / name)
+            nsp_extract.nsp_to_nsp(
                 base,
                 output,
                 update=optional(update),

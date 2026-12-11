@@ -3,5 +3,6 @@
     <string-array name="output_types">
         <item>Folder</item>
         <item>NUP</item>
+        <item>NSP</item>
     </string-array>
 </resources>

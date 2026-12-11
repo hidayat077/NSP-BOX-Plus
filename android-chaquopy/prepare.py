@@ -6,7 +6,7 @@ HERE = Path(__file__).resolve().parent
 SRC = HERE.parent / "src"
 OUT = HERE / "app/src/main/python"
 
-MODULES = ("nsp_extract.py", "nup_format.py")
+MODULES = ("nsp_extract.py", "nup_format.py", "container_format.py")
 FORBIDDEN = ("tkinter", "PySide6", "ImageTk", "native_dialog", "emulator_patch")
 
 

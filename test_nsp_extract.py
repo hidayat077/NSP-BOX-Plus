@@ -66,22 +66,14 @@ def snapshot(root):
     return exefs, romfs, control
 
 
-def encrypted_nsp(root):
-    """Build a synthetic retail-style NSP: XTS header, CTR sections, key-area key."""
-    exefs, romfs, control = snapshot(root)
-    program = fmt.nca([fmt.pfs_section(fmt.filesystem([(p.name, p) for p in sorted(exefs.iterdir())])),
-                       fmt.romfs_section(fmt.romfs(romfs, []))], TITLE, 0)
-    ctrl = fmt.nca([fmt.romfs_section(fmt.romfs(control, []))], TITLE, 2)
-    entries = []
-    for blob, ctype in ((program, 1), (ctrl, 3)):
-        entries.append((blob.digest()[:16].hex() + '.nca', blob, ctype))
-
+def _retailize(entries, root):
+    """Encrypt [(name, fmt NCA blob)] retail-style; return ([(name, bytes)], prod.keys path)."""
     prod = root / 'prod.keys'
     prod.write_text('header_key = ' + HEADER_KEY.hex() + '\n'
                     'key_area_key_application_00 = ' + CONTENT_KEY.hex() + '\n', encoding='utf-8')
 
     ncabs = []
-    for name, blob, ctype in entries:
+    for name, blob in entries:
         raw = bytearray(b''.join(blob.chunks(1 << 20)))
         hdr = bytearray(raw[:0xc00])
         body = bytearray(raw[0xc00:])
@@ -107,10 +99,48 @@ def encrypted_nsp(root):
         xts_encrypt(HEADER_KEY, hdr, 0, 0x400, 0)
         xts_encrypt(HEADER_KEY, hdr, 0x400, 0x800, 2)
         ncabs.append((name, bytes(hdr) + bytes(body)))
+    return ncabs, prod
 
+
+def encrypted_nsp(root):
+    """Build a synthetic retail-style NSP: XTS header, CTR sections, key-area key."""
+    exefs, romfs, control = snapshot(root)
+    program = fmt.nca([fmt.pfs_section(fmt.filesystem([(p.name, p) for p in sorted(exefs.iterdir())])),
+                       fmt.romfs_section(fmt.romfs(romfs, []))], TITLE, 0)
+    ctrl = fmt.nca([fmt.romfs_section(fmt.romfs(control, []))], TITLE, 2)
+    entries = []
+    for blob in (program, ctrl):
+        entries.append((blob.digest()[:16].hex() + '.nca', blob))
+
+    ncabs, prod = _retailize(entries, root)
     nsp = root / 'encrypted.nsp'
     nsp.write_bytes(b''.join(fmt.package([(n, b) for n, b in ncabs]).chunks(1 << 20)))
     return nsp, exefs, romfs, prod
+
+
+DLC_TITLE = TITLE + 0x1001
+
+
+def encrypted_dlc_nsp(root):
+    """Build a synthetic retail DLC NSP: Data NCA (RomFS) + Meta NCA (AddOnContent CNMT)."""
+    romfs = root / 'dlcromfs'; (romfs / 'sub').mkdir(parents=True)
+    (romfs / 'costume.bin').write_bytes(b'dlc-content' * 300)
+    (romfs / 'sub' / 'extra.txt').write_bytes(b'extra' * 40)
+    data = fmt.nca([fmt.romfs_section(fmt.romfs(romfs, []))], DLC_TITLE, 4)
+    digest = data.digest()
+    cnmt = bytearray(0x20)
+    struct.pack_into('<QIBBHHH', cnmt, 0, DLC_TITLE, 0, 0x82, 0, 0x18, 1, 0)
+    cnmt += struct.pack('<QIB3xQ', TITLE, 0, 0, 0)
+    cnmt += digest + digest[:16] + data.size.to_bytes(6, 'little') + bytes([2, 0])
+    cnmt += fmt.sha(cnmt)
+    meta = fmt.nca([fmt.pfs_section(fmt.filesystem(
+        [(f'AddOnContent_{DLC_TITLE:016x}.cnmt', bytes(cnmt))]))], DLC_TITLE, 1)
+    entries = [(digest[:16].hex() + '.nca', data),
+               (meta.digest()[:16].hex() + '.cnmt.nca', meta)]
+    ncabs, prod = _retailize(entries, root)
+    nsp = root / 'dlc.nsp'
+    nsp.write_bytes(b''.join(fmt.package([(n, b) for n, b in ncabs]).chunks(1 << 20)))
+    return nsp, romfs, prod
 
 
 def nsz_from_nsp(nsp, prod, block=False):
@@ -375,6 +405,160 @@ class PlaintextTests(unittest.TestCase):
             p.write_bytes(data)
             with self.assertRaises(nx.ExtractError):
                 nx.extract(p, root / 'out')
+
+
+class CompressedLevelTests(unittest.TestCase):
+    """Compressed NCA levels expose a decompressed, virtual data source."""
+
+    def test_compressed_source(self):
+        packed = bytes([0xf0, 0x01]) + b'B' * 16  # one raw LZ4 literal run
+        data = bytearray(0x8000)
+        struct.pack_into('<Q', data, 8, 0x30)  # decompressed size
+        node = 0x4000
+        struct.pack_into('<I', data, node + 4, 3)
+        entries = ((0, 0, 0, 0xffffffff), (0x10, 0x10, 3, len(packed)), (0x20, 0, 1, 0))
+        for i, (virt, phys, kind, size) in enumerate(entries):
+            at = node + 16 + i * 24
+            struct.pack_into('<QQ', data, at, virt, phys)
+            data[at + 16] = kind
+            struct.pack_into('<I', data, at + 20, size)
+        data[0x10:0x10 + len(packed)] = packed
+
+        class Fake(nx.Source):
+            def __init__(self, buf):
+                super().__init__(len(buf))
+                self.buf = bytes(buf)
+
+            def read(self, pos, size):
+                return self.buf[pos:pos + size]
+
+        info = struct.pack('<QQ4sIII', 0, len(data), b'BKTR', 1, 3, 0)
+        source = nx.CompressedSource(Fake(data), info)
+        self.assertEqual(source.size, 0x30)
+        self.assertEqual(source.read(0, 0x30), bytes(data[:16]) + b'B' * 16 + bytes(16))
+        self.assertEqual(source.read(0x20, 8), bytes(8))
+        with self.assertRaises(nx.ExtractError):
+            source.read(0x2f, 2)
+
+
+class SparseLevelTests(unittest.TestCase):
+    """Sparse NCAs pack the stored pieces at the end of the file and map them to virtual
+    offsets with a BKTR table; the table and the pieces use different CTR generations."""
+
+    def test_sparse_section_reads_virtual_ranges(self):
+        upper = bytes(8)   # plain upper counter; the table replaces its generation field
+        sparse_upper = bytes(4) + (1 << 16).to_bytes(4, 'big')
+        start, phys_start, table_off, table_size = 0x1000, 0x1000, 0x2000, 0x8000
+        table_abs = phys_start + table_off
+        plain = bytearray(table_size)
+        struct.pack_into('<IIQ', plain, 0, 0, 1, 0x30)   # L1: node index, node count, virtual size
+        struct.pack_into('<IIQ', plain, 0x4000, 0, 3, 0x30)   # the entry node holds 3 entries
+        for i, (virt, phys, store) in enumerate(((0, 0, 0), (0x10, 0, 1), (0x20, 0x10, 0))):
+            at = 0x4000 + 16 + i * 0x14
+            struct.pack_into('<QQI', plain, at, virt, phys, store)
+
+        nca = bytearray(phys_start + table_off + table_size)
+        nca[table_abs:] = nx.ctr_bytes(CONTENT_KEY, sparse_upper, table_abs, bytes(plain))
+        for off, data in ((0, b'A' * 0x10), (0x10, b'B' * 0x10)):
+            at = phys_start + off
+            nca[at:at + 0x10] = nx.ctr_bytes(CONTENT_KEY, upper, start + (0 if off == 0 else 0x20), data)
+
+        class Fake(nx.Source):
+            def __init__(self, buf):
+                super().__init__(len(buf))
+                self.buf = bytes(buf)
+
+            def read(self, pos, size):
+                return self.buf[pos:pos + size]
+
+        info = bytearray(0x30)
+        struct.pack_into('<QQ', info, 0, table_off, table_size)
+        info[0x10:0x14] = b'BKTR'
+        struct.pack_into('<I', info, 0x18, 3)
+        struct.pack_into('<Q', info, 0x20, phys_start)
+        struct.pack_into('<H', info, 0x28, 1)
+
+        n = nx.Nca.__new__(nx.Nca)
+        n.name, n.source, n._content_key = 'sparse.nca', Fake(nca), CONTENT_KEY
+        header = bytearray(0x200)
+        header[4] = 3   # AES-CTR
+        section = nx.Section(1, start, start + 0x30, bytes(header))
+        view = n._sparse_view(section, bytes(info))
+        self.assertEqual(view.size, 0x30)
+        self.assertEqual(view.read(0, 0x30), b'A' * 0x10 + bytes(0x10) + b'B' * 0x10)
+        self.assertEqual(view.read(0x18, 8), bytes(8))
+
+    def test_empty_sparse_table_is_all_zeros(self):
+        info = bytearray(0x30)
+        info[0x10:0x14] = b'BKTR'
+        struct.pack_into('<H', info, 0x28, 1)
+        n = nx.Nca.__new__(nx.Nca)
+        n.name = 'sparse.nca'
+        header = bytearray(0x200)
+        section = nx.Section(0, 0x1000, 0x1100, bytes(header))
+        view = n._sparse_view(section, bytes(info))
+        self.assertIsInstance(view, nx.ZeroSource)
+        self.assertEqual(view.read(0, 0x100), bytes(0x100))
+
+
+class DlcOnlyTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+        self.nsp, self.romfs, self.prod = encrypted_dlc_nsp(self.root)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_probe_classifies_addon_and_game(self):
+        info = nx.probe_container(str(self.nsp), prod_keys=str(self.prod))
+        self.assertEqual(info['kind'], 'addon')
+        self.assertEqual(info['title_id'], DLC_TITLE)
+        self.assertEqual(info['app_id'], TITLE)
+        # The synthetic game fixture has no Meta NCA (extract does not need one):
+        # probing it fails cleanly instead of guessing a kind.
+        game_dir = self.root / 'game'; game_dir.mkdir()
+        game, _, _, prod = encrypted_nsp(game_dir)
+        with self.assertRaises(nx.ExtractError):
+            nx.probe_container(str(game), prod_keys=str(prod))
+
+    def test_extract_dlc_folder_layout(self):
+        out = self.root / 'out'
+        result = nx.extract_dlc([str(self.nsp)], str(out), prod_keys=str(self.prod))
+        self.assertEqual(result['dlcs'][0]['title_id'], f'{DLC_TITLE:016X}')
+        got = out / f'dlc/{DLC_TITLE:016X}/0/romfs'
+        self.assertEqual((got / 'costume.bin').read_bytes(), (self.romfs / 'costume.bin').read_bytes())
+        self.assertEqual((got / 'sub' / 'extra.txt').read_bytes(), (self.romfs / 'sub' / 'extra.txt').read_bytes())
+
+    def test_nup_dlc_has_only_addon_package(self):
+        out = self.root / 'dlc.nup'
+        result = nx.nsp_to_nup_dlc([str(self.nsp)], str(out), prod_keys=str(self.prod))
+        self.assertEqual(result['dlcs'][0]['title_id'], f'{DLC_TITLE:016X}')
+        folder = self.root / 'nupout'
+        nup_format.extract(str(out), str(folder))
+        found = {p.name: p.read_bytes() for p in folder.rglob('*') if p.is_file()}
+        self.assertEqual(found['costume.bin'], (self.romfs / 'costume.bin').read_bytes())
+        self.assertEqual(found['extra.txt'], (self.romfs / 'sub' / 'extra.txt').read_bytes())
+
+    def test_plain_nsp_dlc_roundtrip(self):
+        outdir = self.root / 'plain'
+        result = nx.nsp_to_nsp_dlc(str(self.nsp), str(outdir), prod_keys=str(self.prod))
+        plain = Path(result['output'])
+        self.assertTrue(plain.is_file())
+        self.assertEqual(result['app_id'], f'{TITLE:016X}')
+        info = nx.probe_container(str(plain))
+        self.assertEqual(info['kind'], 'addon')
+        self.assertEqual(info['title_id'], DLC_TITLE)
+        self.assertEqual(info['app_id'], TITLE)
+        keys = nx.Keys.load()
+        container, _, jobs = nx._open_dlc(str(plain), keys, [])
+        try:
+            contents = {rel.split('/romfs/', 1)[1]: src.read(off, size)
+                        for rel, src, off, size in jobs}
+        finally:
+            container.close()
+        self.assertEqual(contents['costume.bin'], (self.romfs / 'costume.bin').read_bytes())
+        self.assertEqual(contents['sub/extra.txt'], (self.romfs / 'sub' / 'extra.txt').read_bytes())
 
 
 if __name__ == '__main__':
