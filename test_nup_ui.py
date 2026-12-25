@@ -5,6 +5,7 @@ sys.path.insert(0,str(Path(__file__).parent/'src'))
 from app import App
 from nup_panel import OPERATIONS
 from test_nup import snapshot
+from test_nsp_extract import encrypted_dlc_nsp
 
 class NupInterfaceTests(unittest.TestCase):
     def setUp(self):
@@ -90,6 +91,28 @@ class NupInterfaceTests(unittest.TestCase):
         p.input.set(str(self.root/'missing'));self.assertEqual(shown(),set())
         p.scan();self.until(lambda:not p.busy);self.assertEqual(shown(),set())
         p.input.set('');self.assertEqual(shown(),set());self.assertFalse(self.errors)
+
+    def test_retail_dlc_nsp_direct_to_nup(self):
+        import nsp_extract
+        from unittest.mock import patch
+        nsp, romfs, prod = encrypted_dlc_nsp(self.root)
+        p = self.app.nup_panel
+        real_load = nsp_extract.Keys.load
+        p.operation.set(OPERATIONS[1])
+        p.input.set(str(nsp))
+        p.changed()
+        with patch('nsp_extract.Keys.load', side_effect=lambda prod_keys=None, title_keys=None: real_load(prod_keys or prod, title_keys)):
+            p.scan();self.until(lambda:not p.busy)
+            self.assertEqual(p.catalog[0]['kind'], 'addon')
+            output = self.root / 'retail-dlc.nup'
+            p.output.set(str(output))
+            p.start();self.until(lambda:not p.busy)
+        self.assertTrue(output.is_file(), p.status.get())
+        import nup_format as nf
+        with nf.Archive(output) as a:
+            self.assertEqual([x.kind for x in a.packages], [2])
+            a.verify()
+        self.assertFalse(self.errors)
 
     def test_nup_to_nup_uncompressed(self):
         import nup_format as nf, nup_tools as nt

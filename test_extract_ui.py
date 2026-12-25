@@ -4,7 +4,9 @@ import sys, tempfile, time, unittest
 from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).parent / 'src'))
 from app import App
-from extract_panel import MODES
+from extract_panel import MODES, DLC_NUP_MODE
+from test_nsp_extract import encrypted_dlc_nsp, encrypted_nsp
+import nup_format
 
 
 class ExtractInterfaceTests(unittest.TestCase):
@@ -29,6 +31,12 @@ class ExtractInterfaceTests(unittest.TestCase):
             self.app.update()
             time.sleep(.005)
 
+    def until(self, condition):
+        end = time.monotonic() + 20
+        while not condition() and time.monotonic() < end:
+            self.pump()
+        self.assertTrue(condition())
+
     def test_custom_output_folder_is_not_reset_by_source_or_mode_changes(self):
         p = self.app.extract_panel
         source = self.root / 'Game.nsp'
@@ -50,6 +58,61 @@ class ExtractInterfaceTests(unittest.TestCase):
         p.mode.set(MODES[1])
         self.pump()
         self.assertEqual(p.output.get(), str(chosen / 'Other.nup'))
+        self.assertFalse(self.errors)
+
+    def test_dlc_nsp_to_nup_without_base_in_main_field(self):
+        nsp, romfs, prod = encrypted_dlc_nsp(self.root)
+        p = self.app.extract_panel
+        p.input.set(str(nsp))
+        p.prod_keys.set(str(prod))
+        p.mode.set(MODES[1])
+        self.pump()
+        output = Path(p.output.get())
+        self.assertEqual(output.suffix.lower(), '.nup')
+        p.start()
+        self.until(lambda: not p.busy)
+        self.assertIn('NUP ready', p.status.get())
+        self.assertTrue(output.is_file())
+        with nup_format.Archive(output) as archive:
+            self.assertEqual(len(archive.packages), 1)
+            self.assertEqual(archive.packages[0].kind, 2)
+            self.assertFalse(archive.packages[0].title_id & 0x1fff == 0)
+            archive.verify()
+        folder = self.root / 'from-nup'
+        nup_format.extract(output, folder)
+        self.assertEqual(next(folder.rglob('costume.bin')).read_bytes(),
+                         (romfs / 'costume.bin').read_bytes())
+        self.assertFalse(self.errors)
+
+    def test_base_nsp_conversion_still_works(self):
+        nsp, _, _, prod = encrypted_nsp(self.root)
+        p = self.app.extract_panel
+        p.input.set(str(nsp))
+        p.prod_keys.set(str(prod))
+        p.mode.set(MODES[1])
+        self.pump()
+        output = Path(p.output.get())
+        p.start()
+        self.until(lambda: not p.busy)
+        self.assertIn('NUP ready', p.status.get())
+        self.assertTrue(output.is_file())
+        self.assertFalse(self.errors)
+
+    def test_dlc_nsp_to_nup_from_dlc_field_and_dedicated_mode(self):
+        nsp, romfs, prod = encrypted_dlc_nsp(self.root)
+        p = self.app.extract_panel
+        p.dlc_paths.set(str(nsp))
+        p.prod_keys.set(str(prod))
+        p.mode.set(DLC_NUP_MODE)
+        self.pump()
+        output = Path(p.output.get())
+        self.assertEqual(output.suffix.lower(), '.nup')
+        p.start()
+        self.until(lambda: not p.busy)
+        self.assertTrue(output.is_file(), p.status.get())
+        with nup_format.Archive(output) as archive:
+            self.assertEqual([pkg.kind for pkg in archive.packages], [2])
+            archive.verify()
         self.assertFalse(self.errors)
 
 

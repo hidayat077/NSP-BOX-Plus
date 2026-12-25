@@ -8,14 +8,15 @@ import nsp_extract
 from ui import BG, PANEL, TEXT, MUTED, Button, Entry, Check, Panel, Progress, ui_font, AmbientFrame, AmbientLabel
 
 
-MODES = ('Extract to folder', 'Convert to .NUP', 'Convert to .NSP')
+MODES = ('Extract to folder', 'Convert to .NUP', 'Convert to .NSP', 'DLC NSP → .NUP')
+DLC_NUP_MODE = MODES[3]
 
 
 def automatic_output(source, parent=None, mode=MODES[0]):
     value = Path(source).absolute()
     stem = value.stem
     folder = Path(parent).absolute() if parent else value.parent
-    suffix = '.nup' if mode == MODES[1] else ('.nsp' if mode == MODES[2] else '-extracted')
+    suffix = '.nup' if mode in (MODES[1], MODES[3]) else ('.nsp' if mode == MODES[2] else '-extracted')
     candidate = folder / (stem + suffix)
     number = 2
     while candidate.exists():
@@ -40,7 +41,7 @@ class ExtractPanel(AmbientFrame):
         self.title_keys = tk.StringVar(self)
         self.output = tk.StringVar(self)
         self.custom_output = None
-        self.status = tk.StringVar(self, value='Choose a base NSP to begin.')
+        self.status = tk.StringVar(self, value='Choose a base NSP, or a DLC NSP to convert without a base game.')
         self._last_stage = None
         self._last_log_time = 0.0
         self._progress_value = 0.0
@@ -49,6 +50,7 @@ class ExtractPanel(AmbientFrame):
         self.mode = tk.StringVar(self, value=MODES[0])
         self._layout()
         self.input.trace_add('write', self.changed)
+        self.dlc_paths.trace_add('write', self.changed)
         self.job = self.after(90, self.poll)
 
     def label(self, parent, text=None, variable=None, color=MUTED, size=9, **kw):
@@ -81,11 +83,11 @@ class ExtractPanel(AmbientFrame):
         source = Panel(area, fluid_resize=True)
         source.grid(row=0, column=0, sticky='nsew', padx=(0, 12))
         self.app.heading(source.inner, 'NSP source', 'game-files')
-        self.label(source.inner, 'Base NSP / XCI (your own dump)').pack(anchor='w', pady=(0, 5))
-        self._field(source.inner, self.input, 'Base game package', 'Choose the base NSP')
+        self.label(source.inner, 'Base NSP / XCI (your own dump) · optional for DLC-only').pack(anchor='w', pady=(0, 5))
+        self._field(source.inner, self.input, 'Base game package · or DLC NSP without a base', 'Choose the base NSP')
         self.label(source.inner, 'Optional update NSP (merged on top)').pack(anchor='w', pady=(4, 5))
         self._field(source.inner, self.update_path, 'Update package', 'Choose the update NSP')
-        self.label(source.inner, 'Optional DLC NSPs (comma separated)').pack(anchor='w', pady=(4, 5))
+        self.label(source.inner, 'Optional DLC NSPs (comma separated) · also for DLC-only').pack(anchor='w', pady=(4, 5))
         self._field(source.inner, self.dlc_paths, 'DLC packages', 'Choose a DLC NSP')
         self.app.heading(source.inner, 'Your keys', 'save-output')
         self.label(source.inner, 'prod.keys is required for encrypted games; title.keys or tickets are used for titlekey content.',
@@ -117,7 +119,8 @@ class ExtractPanel(AmbientFrame):
         self.controls.extend((self.output_entry, self.output_button))
         self.label(options.inner,
                    'Extracts into <TitleID>/exefs, romfs, control and dlc — the same layout the Game and DLC tabs accept. '
-                   'No source file is modified. Plaintext (emulator) NSPs need no keys.',
+                   'No source file is modified. Plaintext (emulator) NSPs need no keys. '
+                   'DLC NSP → .NUP converts one or more add-on NSPs without a base game (prod.keys needed for retail DLC).',
                    wraplength=300, justify='left').pack(anchor='w', pady=(10, 0))
         self.label(options.inner, 'Activity log', color=TEXT, size=10).pack(anchor='w', pady=(12, 5))
         log_row = tk.Frame(options.inner, bg=PANEL)
@@ -169,11 +172,17 @@ class ExtractPanel(AmbientFrame):
             self.custom_output = Path(folder)
             self.update_destination()
 
-    def update_destination(self):
+    def source_path(self):
         value = self.input.get().strip()
+        if value:
+            return value
+        return next((p.strip() for p in self.dlc_paths.get().split(',') if p.strip()), '')
+
+    def update_destination(self):
+        value = self.source_path()
         if not value:
             self.output.set('')
-            self.status.set('Choose a base NSP to begin.')
+            self.status.set('Choose a base NSP, or a DLC NSP to convert without a base game.')
             return
         self.output.set(automatic_output(value, self.custom_output, self.mode.get()))
         self.status.set('Ready.')
@@ -196,30 +205,37 @@ class ExtractPanel(AmbientFrame):
         if self.busy:
             return
         source = self.input.get().strip()
-        if not source:
-            self.status.set('Choose a base NSP first.')
+        dlc = [p.strip() for p in self.dlc_paths.get().split(',') if p.strip()]
+        mode = self.mode.get()
+        dlc_mode = mode == DLC_NUP_MODE
+        if not source and not dlc:
+            self.status.set('Choose a base NSP, or a DLC NSP to convert without a base game.')
             return
-        if not Path(source).is_file():
-            self.status.set('That base NSP does not exist.')
+        if source and not Path(source).is_file():
+            self.status.set('That input NSP does not exist.')
             return
-        if not (self.includes['ExeFS'].get() or self.includes['RomFS'].get() or
+        missing = next((p for p in dlc if not Path(p).is_file()), None)
+        if missing:
+            self.status.set('That DLC NSP does not exist: ' + Path(missing).name)
+            return
+        if source and not dlc_mode and not (self.includes['ExeFS'].get() or self.includes['RomFS'].get() or
                 self.includes['Control'].get() or self.includes['DLC'].get()):
             self.status.set('Select at least one content type.')
             return
-        mode = self.mode.get()
-        output = self.output.get().strip() or automatic_output(source, mode=mode)
-        expected = {MODES[1]: '.nup', MODES[2]: '.nsp'}.get(mode)
+        first_source = source or dlc[0]
+        output = self.output.get().strip() or automatic_output(first_source, mode=mode)
+        expected = '.nup' if mode in (MODES[1], MODES[3]) else ('.nsp' if mode == MODES[2] and source else None)
         if expected and Path(output).suffix.lower() != expected:
             self.status.set(f'Output must end in {expected}.')
             return
         if Path(output).exists():
             self.status.set('Choose a new output; existing files are never overwritten.')
             return
-        dlc = [p.strip() for p in self.dlc_paths.get().split(',') if p.strip()]
         prod = self.prod_keys.get().strip() or None
         title = self.title_keys.get().strip() or None
         update = self.update_path.get().strip() or None
         includes = dict(self.includes)
+        include_values = {name: var.get() for name, var in includes.items()}
         self.set_busy(True)
         self.cancel_event.clear()
         self.progress['value'] = 0
@@ -230,11 +246,16 @@ class ExtractPanel(AmbientFrame):
         self.log.configure(state='disabled')
         self._last_stage = None
         self._last_log_time = 0.0
-        self.append_log(f'Base: {source}')
-        if update:
-            self.append_log(f'Update: {update}')
-        if dlc:
-            self.append_log(f'DLC: {len(dlc)} file(s)')
+        if dlc_mode:
+            self.append_log('DLC only (no base game)')
+            for path in ([source] if source else []) + dlc:
+                self.append_log('DLC: ' + path)
+        else:
+            self.append_log(f'Base: {source or "(none · DLC only)"}')
+            if update:
+                self.append_log(f'Update: {update}')
+            if dlc:
+                self.append_log(f'DLC: {len(dlc)} file(s)')
         self.append_log(f'Output: {output}')
         last = [0]
 
@@ -246,17 +267,51 @@ class ExtractPanel(AmbientFrame):
 
         def run():
             try:
-                options = dict(prod_keys=prod, title_keys=title, update=update, dlc=dlc,
-                               exefs=includes['ExeFS'].get(), romfs=includes['RomFS'].get(),
-                               control=includes['Control'].get(), dlc_romfs=includes['DLC'].get(),
+                paths = ([source] if source else []) + dlc
+                dlc_only = dlc_mode or not source
+                base_source = source
+                if not dlc_only and source:
+                    # A DLC NSP placed in the main field is still an add-on package,
+                    # never a base game. Only inspect metadata; full integrity is checked
+                    # when the conversion runs.
+                    try:
+                        info = nsp_extract.probe_container(source, prod_keys=prod, title_keys=title)
+                    except Exception:
+                        info = None
+                    if info and info.get('kind') == 'addon':
+                        dlc_only = True
+                        base_source = None
+                        paths = [source] + dlc
+                options = dict(prod_keys=prod, title_keys=title,
                                notify=notify, cancel=self.cancel_event)
-                if mode == MODES[2]:
-                    result = nsp_extract.nsp_to_nsp(source, output, prod, title, update,
-                                                    notify=notify, cancel=self.cancel_event)
-                elif mode == MODES[1]:
-                    result = nsp_extract.nsp_to_nup(source, output, **options)
+                if dlc_only:
+                    if not paths:
+                        raise ValueError('Choose a DLC NSP first.')
+                    if mode in (MODES[1], MODES[3]):
+                        result = nsp_extract.nsp_to_nup_dlc(paths, output, **options)
+                    elif mode == MODES[2]:
+                        outdir = Path(output)
+                        if outdir.suffix.lower() == '.nsp':
+                            outdir = outdir.with_suffix('')
+                        results = [nsp_extract.nsp_to_nsp_dlc(p, outdir, **options) for p in paths]
+                        result = results[0] if len(results) == 1 else {
+                            'output': str(outdir), 'size': sum(r['size'] for r in results),
+                            'title_id': ', '.join(r['title_id'] for r in results),
+                            'dlcs': [{'title_id': r['title_id'], 'version': r['version'],
+                                       'files': 0} for r in results]}
+                    else:
+                        result = nsp_extract.extract_dlc(paths, output, **options)
                 else:
-                    result = nsp_extract.extract(source, output, **options)
+                    options.update(update=update, dlc=dlc,
+                                   exefs=include_values['ExeFS'], romfs=include_values['RomFS'],
+                                   control=include_values['Control'], dlc_romfs=include_values['DLC'])
+                    if mode == MODES[2]:
+                        result = nsp_extract.nsp_to_nsp(base_source, output, prod, title, update,
+                                                        notify=notify, cancel=self.cancel_event)
+                    elif mode == MODES[1]:
+                        result = nsp_extract.nsp_to_nup(base_source, output, **options)
+                    else:
+                        result = nsp_extract.extract(base_source, output, **options)
                 self.events.put(('done', result))
             except InterruptedError:
                 self.events.put(('cancelled', None))
@@ -286,13 +341,18 @@ class ExtractPanel(AmbientFrame):
                     self.progress['value'] = 100
                     self.last_output = Path(data['output'])
                     self.open_button.configure(state='normal')
+                    dlcs = data.get('dlcs') or []
+                    dlc_ids = ', '.join(f'{d["title_id"]} v{d["version"]}' for d in dlcs)
                     if 'files' in data:
-                        self.status.set(f'Extracted {data["files"]:,} files · {data["title_id"]}')
-                        self.append_log(f'Done · {data["files"]:,} files, {data["size"] / 1e9:.2f} GB · {data["title_id"]}')
+                        ids = data.get('title_id') or dlc_ids
+                        self.status.set(f'Extracted {data["files"]:,} files · {ids}')
+                        self.append_log(f'Done · {data["files"]:,} files, {data["size"] / 1e9:.2f} GB · {ids}')
                     else:
                         kind = 'NSP' if self.last_output.suffix.lower() == '.nsp' else 'NUP'
                         self.status.set(f'{kind} ready · {data["size"] / 1e9:.2f} GB')
-                        self.append_log(f'Done · {kind} · {data["size"] / 1e9:.2f} GB · {data.get("title_id", "")}')
+                        self.append_log(f'Done · {kind} · {data["size"] / 1e9:.2f} GB · {data.get("title_id", dlc_ids)}')
+                        for item in dlcs:
+                            self.append_log(f'DLC {item["title_id"]} v{item["version"]}: {item.get("files", 0):,} files')
                     for warning in data.get('warnings', []):
                         self.append_log('Warning: ' + warning)
                 elif kind == 'cancelled':

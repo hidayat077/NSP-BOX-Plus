@@ -25,7 +25,9 @@ The existing **Game** tab and **Emulator patch** feature remain available.
 A DLC NSP is an add-on package, not a standalone game. Install it and launch the
 base game. Some emulator versions can scan external DLC folders instead, but
 this varies between forks. The app does not install content or edit emulator
-profiles automatically. NSP Box creates NSP packages only.
+profiles automatically. The DLC tab creates NSP packages; to convert retail DLC
+NSPs directly into a NUP of add-on packages without a base game, use Extract NSP
+→ **DLC NSP → .NUP** (or the NUP command-line `--dlc-only` option).
 
 ## What is generated and what is unverified
 

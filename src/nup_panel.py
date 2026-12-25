@@ -118,7 +118,7 @@ class NupPanel(AmbientFrame):
         self.reset_button.pack(side='right',padx=(4,0))
         self.controls.extend((self.output_entry,self.folder_button,self.file_button,self.reset_button))
         self.label(options.inner,'NUP compatibility',color='#c6c6c6',size=10).pack(anchor='w',pady=(2,4))
-        self.label(options.inner,'Plaintext inputs only. NUP-capable emulator required.\nDLC mounting depends on the emulator; convert to NSP if needed.',wraplength=310,justify='left').pack(anchor='w')
+        self.label(options.inner,'Plaintext or retail DLC NSP (automatic prod.keys).\nNUP-capable emulator required; DLC mounting varies.',wraplength=310,justify='left').pack(anchor='w')
         self.panels=[source,packages,options]
         self.progress=Progress(self,self.motion);self.progress.pack(fill='x')
         footer=AmbientFrame(self);footer.pack(fill='x',padx=24,pady=(12,18))
@@ -299,7 +299,20 @@ class NupPanel(AmbientFrame):
                 prepared=tools.prepare_folder(path,self.cancel_event,notify);packages=prepared.packages
                 return {'packages_info':[{'index':i,'title_id':f'{p.title_id:016X}','kind':KINDS[p.kind],'version':p.version,'files':len(p.files)} for i,p in enumerate(packages)],'uncompressed':sum(s.size for p in packages for s in p.files.values()),'_prepared':prepared}
             if op==OPERATIONS[1]:
-                with tools.nsp_packages(path,self.cancel_event,notify,deep=False) as packages:return {'packages_info':[{'index':i,'title_id':f'{p.title_id:016X}','kind':KINDS[p.kind],'version':p.version,'files':len(p.files)} for i,p in enumerate(packages)],'validation':'Package index only; full source integrity checked during conversion.'}
+                try:
+                    with tools.nsp_packages(path,self.cancel_event,notify,deep=False) as packages:return {'packages_info':[{'index':i,'title_id':f'{p.title_id:016X}','kind':KINDS[p.kind],'version':p.version,'files':len(p.files)} for i,p in enumerate(packages)],'validation':'Package index only; full source integrity checked during conversion.'}
+                except ValueError as plain_error:
+                    # Plaintext NSP-Box NSPs are handled above. A retail/encrypted
+                    # DLC NSP can still be converted directly when prod.keys is
+                    # available at the usual automatic locations.
+                    import nsp_extract
+                    try:
+                        info=nsp_extract.probe_container(path)
+                    except Exception as error:
+                        raise ValueError(f'{plain_error} For a retail DLC NSP, put prod.keys in ~/.switch/prod.keys or the current folder, or choose it in the Extract NSP tab. Details: {error}') from error
+                    if info.get('kind')!='addon':
+                        raise plain_error
+                    return {'packages_info':[{'index':0,'title_id':f'{info["title_id"]:016X}','kind':'addon','version':info['version'],'files':0,'retail':True}],'validation':'Retail DLC NSP · using automatic prod.keys; full source integrity checked during conversion.'}
             return tools.inspect(path,cancel=self.cancel_event)
         def indexed(notify):
             data=call(notify);data['_source_key']=source_key;return data
@@ -337,7 +350,11 @@ class NupPanel(AmbientFrame):
         def call(notify):
             common={'notify':notify,'cancel':self.cancel_event}
             if op==OPERATIONS[0]:return tools.pack_folder(path,output,level=level,large_raw=large,latest_snapshot=latest,prepared=prepared,verify=verify,include_kinds=kinds,title=title,artwork=artwork,**common)
-            if op==OPERATIONS[1]:return tools.nsp_to_nup(path,output,level=level,large_raw=large,verify=verify,include_kinds=kinds,**common)
+            if op==OPERATIONS[1]:
+                if self.catalog and self.catalog[0].get('retail'):
+                    import nsp_extract
+                    return nsp_extract.nsp_to_nup_dlc([path],output,level=level,large_raw=large,verify=verify,**common)
+                return tools.nsp_to_nup(path,output,level=level,large_raw=large,verify=verify,include_kinds=kinds,**common)
             if op==OPERATIONS[2]:return tools.nup_to_nup(path,output,level=level,large_raw=large,latest_snapshot=latest,verify=verify,include_kinds=kinds,**common)
             if op==OPERATIONS[3]:
                 with Archive(path,self.cancel_event) as archive:selection=[i for i,p in enumerate(archive.packages) if p.kind in kinds]
@@ -347,7 +364,7 @@ class NupPanel(AmbientFrame):
         self.worker(call,'done')
     def show_report(self,data):
         lines=[]
-        for p in data.get('packages_info',[]):lines.append(f'{p["index"]+1}. {p["kind"].upper()}  ·  {p["title_id"]}\n    Version {p["version"]:,}  ·  {p["files"]:,} files'+(('  ·  '+p['title']) if p.get('title') else ''))
+        for p in data.get('packages_info',[]):lines.append(f'{p["index"]+1}. {p["kind"].upper()}  ·  {p["title_id"]}\n    Version {p["version"]:,}  ·  '+(f'{p["files"]:,} files' if not p.get('retail') else 'retail DLC NSP')+(('  ·  '+p['title']) if p.get('title') else ''))
         for key,label in (('uncompressed','Original file bytes'),('stored','Unique stored extents'),('archive_size','Archive size'),('size','Output size'),('source_size','Original file bytes'),('saved_bytes','Bytes saved')):
             if key in data:lines.append(f'{label}: {data[key]:,} bytes ({data[key]/1024**2:.2f} MiB)')
         if 'compressed_files' in data:lines.append(f'Compressed: {data["compressed_files"]:,}  ·  Raw: {data["raw_files"]:,}  ·  Unique extents: {data["unique_extents"]:,}')

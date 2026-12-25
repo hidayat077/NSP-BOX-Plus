@@ -1473,7 +1473,8 @@ def extract_dlc(paths, output, prod_keys=None, title_keys=None,
 
 
 def nsp_to_nup_dlc(paths, output, prod_keys=None, title_keys=None,
-                   notify=lambda *a: None, cancel=None):
+                   notify=lambda *a: None, cancel=None,
+                   level=0, large_raw=True, verify=True):
     """Pack retail add-on NSPs straight into one NUP of add-on packages (no base package)."""
     import nup_format
     import nup_tools
@@ -1511,7 +1512,8 @@ def nsp_to_nup_dlc(paths, output, prod_keys=None, title_keys=None,
         def packing(stage, value):
             notify(stage, 2 + value * 0.98)
 
-        result = nup_format.pack(packages, output, level=0, notify=packing, cancel=cancel)
+        result = nup_format.pack(packages, output, level=level, large_raw=large_raw,
+                                  verify=verify, notify=packing, cancel=cancel)
         result['dlcs'] = dlcs
         return result
     finally:
@@ -1752,10 +1754,11 @@ def default_keys():
 def cli_main(argv):
     import argparse
     parser = argparse.ArgumentParser(description='Extract an encrypted NSP into an extracted game folder.')
-    parser.add_argument('--input', type=Path, required=True, help='Base NSP/NSZ/XCI (or NCA/NCZ).')
-    parser.add_argument('--output', type=Path, required=True, help='New output folder.')
+    parser.add_argument('--input', type=Path, required=True, help='Base NSP/NSZ/XCI (or NCA/NCZ, or a DLC NSP for DLC-only conversion).')
+    parser.add_argument('--output', type=Path, required=True, help='New output folder/file.')
     parser.add_argument('--update', type=Path, help='Optional update NSP to merge on top.')
     parser.add_argument('--dlc', type=Path, action='append', default=[], help='DLC NSP (repeatable).')
+    parser.add_argument('--dlc-only', action='store_true', help='Convert --input and --dlc as retail DLC NSPs without a base game.')
     parser.add_argument('--prod-keys', type=Path, default=default_keys())
     parser.add_argument('--title-keys', type=Path)
     parser.add_argument('--no-exefs', action='store_true')
@@ -1770,7 +1773,26 @@ def cli_main(argv):
                    control=not args.no_control, dlc_romfs=not args.no_dlc)
     if args.to_nup and args.to_nsp:
         raise ValueError('Choose only one of --to-nup or --to-nsp.')
-    if args.to_nup:
+    dlc_only = args.dlc_only
+    if not dlc_only and not args.dlc and args.to_nup:
+        # A retail DLC NSP in --input is an add-on, not a base game.
+        try:
+            info = probe_container(args.input, prod_keys=args.prod_keys, title_keys=args.title_keys)
+        except Exception:
+            info = None
+        if info and info.get('kind') == 'addon':
+            dlc_only = True
+    if dlc_only:
+        if args.to_nsp:
+            raise ValueError('DLC-only --to-nsp is not supported; use GUI or --dlc-only without --to-nsp.')
+        paths = [str(args.input)] + [str(p) for p in args.dlc]
+        if args.to_nup:
+            result = nsp_to_nup_dlc(paths, args.output,
+                                     prod_keys=args.prod_keys, title_keys=args.title_keys)
+        else:
+            result = extract_dlc(paths, args.output,
+                                  prod_keys=args.prod_keys, title_keys=args.title_keys)
+    elif args.to_nup:
         options.pop('dlc', None)
         result = nsp_to_nup(args.input, args.output, **options)
     elif args.to_nsp:

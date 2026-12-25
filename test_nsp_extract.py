@@ -540,6 +540,15 @@ class DlcOnlyTests(unittest.TestCase):
         self.assertEqual(found['costume.bin'], (self.romfs / 'costume.bin').read_bytes())
         self.assertEqual(found['extra.txt'], (self.romfs / 'sub' / 'extra.txt').read_bytes())
 
+    def test_cli_dlc_to_nup_without_base(self):
+        out = self.root / 'cli-dlc.nup'
+        nx.cli_main(['--input', str(self.nsp), '--output', str(out), '--to-nup',
+                      '--prod-keys', str(self.prod)])
+        self.assertTrue(out.is_file())
+        with nup_format.Archive(out) as archive:
+            self.assertEqual([p.kind for p in archive.packages], [2])
+            archive.verify()
+
     def test_plain_nsp_dlc_roundtrip(self):
         outdir = self.root / 'plain'
         result = nx.nsp_to_nsp_dlc(str(self.nsp), str(outdir), prod_keys=str(self.prod))
