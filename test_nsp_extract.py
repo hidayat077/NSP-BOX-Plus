@@ -534,6 +534,13 @@ class DlcOnlyTests(unittest.TestCase):
         out = self.root / 'dlc.nup'
         result = nx.nsp_to_nup_dlc([str(self.nsp)], str(out), prod_keys=str(self.prod))
         self.assertEqual(result['dlcs'][0]['title_id'], f'{DLC_TITLE:016X}')
+        with nup_format.Archive(str(out)) as reader:
+            self.assertEqual(len(reader.packages), 1)
+            pkg = reader.packages[0]
+            self.assertEqual(pkg.kind, 2)
+            self.assertIn('romfs/costume.bin', pkg.files)
+            self.assertIn('romfs/sub/extra.txt', pkg.files)
+            self.assertNotIn('costume.bin', pkg.files)
         folder = self.root / 'nupout'
         nup_format.extract(str(out), str(folder))
         found = {p.name: p.read_bytes() for p in folder.rglob('*') if p.is_file()}

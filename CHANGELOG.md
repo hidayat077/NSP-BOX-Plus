@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Android (Chaquopy) 0.2.2: fix retail DLC `.nsp` → `.nup` conversion placing add-on files at the package root instead of inside `romfs/` (leaving `romfs_dir` empty when mounted by NUP readers).
 - Desktop retail DLC `.nsp` → `.nup` conversion without a base game. In **Extract NSP**, choose the new **DLC NSP → .NUP** mode (or leave Base NSP empty and select DLC NSPs), pick prod/title keys when needed, and get a NUP containing only the add-on package(s). A DLC NSP placed in the main input field is also detected automatically. NUP Tools → NSP → NUP can convert a retail DLC NSP too when automatic prod.keys is available. The command-line `--to-nup` detects DLC input and accepts `--dlc-only`.
 - Retail NSP extraction and NSP → NUP/NSP conversion now understand compressed NCA data levels (BKTR compression table with LZ4, zero and uncompressed entries). Games whose RomFS tables live beyond the physical data level no longer fail with `Read past end of patch data` / `Read past end of section`. `lz4` is used when installed, with a pure-Python fallback.
 - Sparse NCA sections are read too: the BKTR indirect table maps virtual ranges to packed pieces or zero fills, and each stored piece is decrypted at its virtual position. Compact base games whose program NCA is smaller than its declared section sizes no longer fail with `Read outside source bounds`.

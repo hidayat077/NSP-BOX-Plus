@@ -1494,7 +1494,7 @@ def nsp_to_nup_dlc(paths, output, prod_keys=None, title_keys=None,
         for item in paths:
             container, info, jobs = _open_dlc(item, keys, [], cancel)
             opened.append(container)
-            prefix = f"dlc/{info['title_id']:016X}/romfs/"
+            prefix = f"dlc/{info['title_id']:016X}/"
             files = {}
             for rel, source, off, size in jobs:
                 check_cancel(cancel)
