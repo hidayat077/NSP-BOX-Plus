@@ -380,6 +380,120 @@ class PlaintextTests(unittest.TestCase):
             finally:
                 nx._SPOOL_DIR = old_spool
 
+    def _retail_offset_nsz(self, root, block=False):
+        """Build a synthetic encrypted NCA wrapped as NCZ with a CTR section at >= 0x4000."""
+        import os, zstandard
+        nsp, _, _, prod = encrypted_nsp(root)
+        keys = nx.Keys.load(prod)
+        container = nx.Container(nsp)
+        try:
+            program = next(n for n in container.ncas(keys) if n.content_type == nx.Nca.PROGRAM)
+            key = program.content_key()
+            base_sec = program.section(nx.Nca.ROMFS)
+            upper = program._upper(base_sec)
+            sec_start = 0x4000
+            plain = (bytes(range(256)) * 64 + os.urandom(256))[:0x4000] * 4 + bytes(0x2000)
+            sec_end = sec_start + len(plain)
+            # Build a fake plaintext NCA header (magic NCA3 at 0x200) with section 0 at [0x4000, sec_end).
+            head = bytearray(0x4000)
+            head[0x200:0x204] = b'NCA3'
+            head[0x205] = nx.Nca.PROGRAM
+            struct.pack_into('<Q', head, 0x208, sec_end)
+            struct.pack_into('<Q', head, 0x210, TITLE)
+            struct.pack_into('<II', head, 0x240, sec_start // 0x200, sec_end // 0x200)
+            head[0x402] = nx.Nca.ROMFS
+            head[0x403] = 3
+            head[0x404] = nx.Nca.ENC_CTR
+            head[0x540:0x548] = upper[::-1]
+            meta = b'NCZSECTN' + struct.pack('<Q', 1)
+            meta += struct.pack('<QQQQ', sec_start, len(plain), 3, 0) + key + upper + bytes(8)
+            if block:
+                bsize = 1 << 14
+                parts = [plain[i:i + bsize] for i in range(0, len(plain), bsize)]
+                packed = []
+                for p in parts:
+                    comp = zstandard.ZstdCompressor().compress(p)
+                    packed.append(comp if len(comp) < len(p) else p)
+                meta += (b'NCZBLOCK' + bytes([0, 0, 0, 14]) + struct.pack('<IQ', len(parts), len(plain))
+                         + b''.join(struct.pack('<I', len(p)) for p in packed))
+                payload = b''.join(packed)
+            else:
+                payload = zstandard.ZstdCompressor().compress(plain)
+            ncz_src = nx.NczSource(BytesSource(bytes(head) + meta + payload))
+            nca = nx.Nca(ncz_src, keys, 'program.ncz')
+            nca._content_key = key
+            return nca, nca.sections[0], plain
+        finally:
+            container.close()
+
+    def test_ncz_ctr_bypass_matches_ctrsource_and_skips_ctr_bytes(self):
+        for block in (False, True):
+            with self.subTest(block=block), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                nca, sec, expected = self._retail_offset_nsz(root, block=block)
+                self.assertIsInstance(nca.source, nx.NczSource)
+                with patch('nsp_extract.ctr_bytes', side_effect=AssertionError('ctr_bytes should be bypassed')):
+                    fast = nca.open_section(sec)
+                    self.assertIsInstance(fast, nx._NczPlainSlice)
+                    fast_bytes = fast.read(0, sec.size)
+                raw_ctr = nx.CtrSource(
+                    nca.source.slice(sec.start, sec.size),
+                    nca.content_key(),
+                    nca._upper(sec),
+                    sec.start,
+                )
+                self.assertEqual(fast_bytes, expected)
+                self.assertEqual(fast_bytes, raw_ctr.read(0, sec.size))
+                if nca.source._spool is not None:
+                    nca.source._spool.close()
+
+    def test_ncz_ctr_bypass_falls_back_on_mismatch(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            nca, sec, expected = self._retail_offset_nsz(root, block=False)
+            ncz_sec = nca.source.sections[0]
+            # Section starting inside the 0x4000 raw header must fall back.
+            orig_start = sec.start
+            sec.start = 0x1000
+            try:
+                self.assertIsInstance(nca.open_section(sec), nx.CtrSource)
+            finally:
+                sec.start = orig_start
+            # Mismatched counter upper bytes -> must fall back to CtrSource.
+            orig_counter = ncz_sec.counter
+            ncz_sec.counter = bytes([orig_counter[0] ^ 0xff]) + orig_counter[1:]
+            try:
+                self.assertIsInstance(nca.open_section(sec), nx.CtrSource)
+            finally:
+                ncz_sec.counter = orig_counter
+            # Mismatched key -> must fall back to CtrSource.
+            orig_key = ncz_sec.key
+            ncz_sec.key = bytes([orig_key[0] ^ 0xff]) + orig_key[1:]
+            try:
+                self.assertIsInstance(nca.open_section(sec), nx.CtrSource)
+            finally:
+                ncz_sec.key = orig_key
+            # Non-CTR NCZ section type -> must fall back to CtrSource.
+            orig_ct = ncz_sec.crypto_type
+            ncz_sec.crypto_type = 1
+            try:
+                self.assertIsInstance(nca.open_section(sec), nx.CtrSource)
+            finally:
+                ncz_sec.crypto_type = orig_ct
+            # Coverage gap inside section -> must fall back to CtrSource.
+            orig_size = ncz_sec.size
+            ncz_sec.size = max(1, orig_size - 16)
+            try:
+                self.assertIsInstance(nca.open_section(sec), nx.CtrSource)
+            finally:
+                ncz_sec.size = orig_size
+            # Restored state uses fast path again and returns exact plaintext.
+            fast = nca.open_section(sec)
+            self.assertIsInstance(fast, nx._NczPlainSlice)
+            self.assertEqual(fast.read(0, sec.size), expected)
+            if nca.source._spool is not None:
+                nca.source._spool.close()
+
     def test_block_nsz_to_nsp(self):
         import verify_format as vf
         with tempfile.TemporaryDirectory() as tmp:

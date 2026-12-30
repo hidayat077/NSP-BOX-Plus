@@ -799,6 +799,53 @@ class NczSource(Source):
                 size -= take
         return bytes(out)
 
+    def matches_ctr(self, start, end, key, upper):
+        if start < 0x4000 or end <= start or end > self.size:
+            return False
+        intervals = []
+        for sec in self.sections:
+            lo = max(start, sec.offset)
+            hi = min(end, sec.offset + sec.size)
+            if lo >= hi:
+                continue
+            if sec.crypto_type not in (3, 4) or sec.key != key or sec.counter[:8] != upper:
+                return False
+            intervals.append((lo, hi))
+        if not intervals:
+            return False
+        intervals.sort()
+        cursor = start
+        covered = 0
+        for lo, hi in intervals:
+            if lo < cursor:
+                return False
+            covered += hi - lo
+            cursor = hi
+        return covered == end - start
+
+    def read_plain(self, pos, size):
+        check_cancel(self.cancel)
+        if pos < 0 or size < 0 or pos + size > self.size:
+            raise ExtractError('Read past end of NCZ image')
+        out = bytearray()
+        if pos < 0x4000:
+            n = min(size, 0x4000 - pos)
+            out += self.source.read(pos, n)
+            pos += n
+            size -= n
+        matches = []
+        for sec in self.sections:
+            lo = max(pos, sec.offset)
+            hi = min(pos + size, sec.offset + sec.size)
+            if lo < hi:
+                matches.append((lo, hi, sec))
+        if len(matches) > 1:
+            matches.sort(key=lambda item: item[0])
+        for lo, hi, sec in matches:
+            check_cancel(self.cancel)
+            out += self._stream(sec.stream + lo - sec.offset, hi - lo)
+        return bytes(out)
+
     def read(self, pos, size):
         check_cancel(self.cancel)
         if pos < 0 or size < 0 or pos + size > self.size:
@@ -820,6 +867,19 @@ class NczSource(Source):
                 plain = ctr_bytes(sec.key, sec.counter[:8], lo, plain)
             out += plain
         return bytes(out)
+
+
+class _NczPlainSlice(Source):
+    """Direct plaintext view of an NCZ section whose AES-CTR matches the NCA header."""
+    def __init__(self, ncz, off, size):
+        super().__init__(size)
+        self.ncz = ncz
+        self.off = off
+
+    def read(self, pos, size):
+        if pos < 0 or size < 0 or pos + size > self.size:
+            raise ExtractError('Read past end of NCZ section')
+        return self.ncz.read_plain(self.off + pos, size)
 
 
 # --------------------------------------------------------------------------- container
@@ -1048,11 +1108,15 @@ class Nca:
             if section.enc_type not in (0, self.ENC_CTR):
                 raise ExtractError(self.name + ': sparse section with encryption ' + str(section.enc_type) + ' is not supported')
             return self._sparse_view(section, sparse)
-        raw = self.source.slice(section.start, section.size)
         if section.enc_type == self.ENC_NONE:
-            return raw
+            return self.source.slice(section.start, section.size)
         if section.enc_type in (0, self.ENC_CTR):
-            return CtrSource(raw, self.content_key(), self._upper(section), section.start)
+            key = self.content_key()
+            upper = self._upper(section)
+            if (isinstance(self.source, NczSource)
+                    and self.source.matches_ctr(section.start, section.end, key, upper)):
+                return _NczPlainSlice(self.source, section.start, section.size)
+            return CtrSource(self.source.slice(section.start, section.size), key, upper, section.start)
         if section.enc_type == self.ENC_XTS:
             raise ExtractError(self.name + ': AES-XTS sections are not supported')
         raise ExtractError(self.name + ': unsupported section encryption ' + str(section.enc_type))
