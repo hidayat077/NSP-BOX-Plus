@@ -29,6 +29,98 @@ NCA_MAGICS = (b'NCA3', b'NCA2')
 # Non-block NCZ needs one sequential decompression into a spool. Keep that
 # spool on the output disk: /tmp is often a small-quota tmpfs.
 _SPOOL_DIR = None
+_SPOOL_MEM_THRESHOLD = 64 * 1024 * 1024
+_SPOOL_MIN_FREE_PAD = 256 * 1024 * 1024
+_SPOOL_CACHE_RESERVE = 4 * 1024 * 1024 * 1024
+
+
+def _is_rotational(path):
+    if sys.platform != 'linux':
+        return None
+    try:
+        st = os.stat(path)
+        dev = f'{os.major(st.st_dev)}:{os.minor(st.st_dev)}'
+    except OSError:
+        return None
+    for rel in (f'/sys/dev/block/{dev}/queue/rotational', f'/sys/dev/block/{dev}/../queue/rotational'):
+        try:
+            raw = Path(rel).read_text(encoding='ascii').strip()
+            if raw == '0':
+                return False
+            if raw == '1':
+                return True
+        except OSError:
+            continue
+    return None
+
+
+def _is_tmpfs(path):
+    if sys.platform != 'linux':
+        return False
+    try:
+        real = os.path.realpath(path)
+        with open('/proc/mounts', 'r', encoding='utf-8', errors='replace') as fh:
+            best_len = -1
+            best_type = ''
+            for line in fh:
+                parts = line.split()
+                if len(parts) < 3:
+                    continue
+                mount = (parts[1]
+                         .replace('\\040', ' ')
+                         .replace('\\011', '\t')
+                         .replace('\\012', '\n')
+                         .replace('\\134', '\\'))
+                fstype = parts[2]
+                if real == mount or real.startswith(mount.rstrip('/') + '/'):
+                    if len(mount) > best_len:
+                        best_len = len(mount)
+                        best_type = fstype
+        return best_type in ('tmpfs', 'ramfs')
+    except OSError:
+        return False
+
+
+def _fadvise(fd, offset, length, advice):
+    fn = getattr(os, 'posix_fadvise', None)
+    if fn is None or advice is None:
+        return
+    try:
+        fn(fd, offset, length, advice)
+    except (OSError, ValueError):
+        pass
+
+
+def _default_spool_cache_dir():
+    xdg = os.environ.get('XDG_CACHE_HOME')
+    base = Path(xdg) if xdg else Path.home() / '.cache'
+    return str(base / 'nsp-box' / 'spool')
+
+
+def _existing_ancestor(path):
+    cur = Path(path)
+    while not cur.exists():
+        parent = cur.parent
+        if parent == cur:
+            break
+        cur = parent
+    return str(cur)
+
+
+def _spool_dir_usable(candidate, min_free=0, create=False):
+    if not candidate:
+        return False
+    try:
+        if create:
+            os.makedirs(candidate, exist_ok=True)
+        if not os.path.isdir(candidate):
+            return False
+        if min_free > 0 and shutil.disk_usage(candidate).free < min_free:
+            return False
+        with tempfile.NamedTemporaryFile(dir=candidate, prefix='.nspbox-probe-', delete=True):
+            return True
+    except OSError:
+        return False
 
 
 class ExtractError(Exception):
@@ -160,6 +252,10 @@ class FileSource(Source):
         super().__init__(size)
         self.file = open(path, 'rb')
         self.offset = offset
+        try:
+            _fadvise(self.file.fileno(), offset, size, getattr(os, 'POSIX_FADV_SEQUENTIAL', None))
+        except (OSError, ValueError):
+            pass
 
     def read(self, pos, size):
         if pos < 0 or size < 0 or pos + size > self.size:
@@ -713,26 +809,44 @@ class NczSource(Source):
         return plain
 
     @staticmethod
-    def _pick_spool_dir():
-        import tempfile
-        # Prefer the output disk (_SPOOL_DIR) so large non-block NCZs do not
+    def _pick_spool_dir(needed_bytes=0):
+        # 1. Explicit override via NSPBOX_SPOOL_DIR when writable and large enough.
+        override = os.environ.get('NSPBOX_SPOOL_DIR')
+        if override:
+            min_free = (needed_bytes + _SPOOL_MIN_FREE_PAD) if needed_bytes > 0 else 0
+            if _spool_dir_usable(override, min_free=min_free):
+                return override
+        # 2. When output is on a rotational disk and the NCZ spool exceeds the
+        # in-memory threshold, prefer a non-rotational, non-tmpfs cache disk
+        # (keeping at least 4 GiB free) to avoid head contention and USB writes.
+        if (needed_bytes > _SPOOL_MEM_THRESHOLD
+                and _SPOOL_DIR
+                and os.path.isdir(_SPOOL_DIR)
+                and _is_rotational(_SPOOL_DIR) is True):
+            cand = _default_spool_cache_dir()
+            probe_target = _existing_ancestor(cand)
+            if _is_rotational(probe_target) is False and not _is_tmpfs(probe_target):
+                if _spool_dir_usable(cand, min_free=needed_bytes + _SPOOL_CACHE_RESERVE, create=True):
+                    return cand
+        # 3. Prefer the output disk (_SPOOL_DIR) so large non-block NCZs do not
         # fill a small /tmp tmpfs. Probe writability with O_EXCL because Android
         # external storage can exist as a directory yet refuse temp files, in
         # which case fall back to Python's verified tempdir (e.g. app cache).
         if _SPOOL_DIR and os.path.isdir(_SPOOL_DIR):
-            try:
-                with tempfile.NamedTemporaryFile(dir=_SPOOL_DIR, prefix='.nspbox-probe-', delete=True):
-                    return _SPOOL_DIR
-            except OSError:
-                pass
+            min_free = (needed_bytes + _SPOOL_MIN_FREE_PAD) if needed_bytes > 0 else 0
+            if _spool_dir_usable(_SPOOL_DIR, min_free=min_free):
+                return _SPOOL_DIR
         return tempfile.tempdir
 
     def _spooled(self):
         if self._spool is None:
-            import tempfile
-            spool_dir = self._pick_spool_dir()
+            spool_dir = self._pick_spool_dir(self.stream_size)
+            # Python's SpooledTemporaryFile treats max_size=0 as unlimited RAM;
+            # use max_size=1 so spools known to exceed 64 MiB spill straight to
+            # disk without buffering and copying 64 MiB first.
+            max_mem = 1 if self.stream_size > _SPOOL_MEM_THRESHOLD else _SPOOL_MEM_THRESHOLD
             print('NSPBOX spool dir:', spool_dir, 'tempdir:', tempfile.tempdir, flush=True)
-            spool = tempfile.SpooledTemporaryFile(max_size=64 * 1024 * 1024, dir=spool_dir)
+            spool = tempfile.SpooledTemporaryFile(max_size=max_mem, dir=spool_dir)
             try:
                 source = self.source
                 start = self.stream_start
@@ -752,6 +866,9 @@ class NczSource(Source):
                         return data
 
                 chunk_size = 4 * 1024 * 1024
+                dontneed = getattr(os, 'POSIX_FADV_DONTNEED', None)
+                advised_off = 0
+                written = 0
                 with self._zstd.stream_reader(
                     _Stream(),
                     read_size=chunk_size,
@@ -764,8 +881,21 @@ class NczSource(Source):
                         if not out:
                             break
                         spool.write(out)
+                        written += len(out)
+                        if getattr(spool, '_rolled', False) and written - advised_off >= _SPOOL_MEM_THRESHOLD:
+                            spool.flush()
+                            try:
+                                _fadvise(spool.fileno(), advised_off, written - advised_off, dontneed)
+                            except (OSError, ValueError, AttributeError):
+                                pass
+                            advised_off = written
                 check_cancel(cancel)
                 spool.flush()
+                if getattr(spool, '_rolled', False) and written > advised_off:
+                    try:
+                        _fadvise(spool.fileno(), advised_off, written - advised_off, dontneed)
+                    except (OSError, ValueError, AttributeError):
+                        pass
                 self._spool = spool
             except BaseException:
                 spool.close()

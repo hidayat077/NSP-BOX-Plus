@@ -399,6 +399,98 @@ class PlaintextTests(unittest.TestCase):
             finally:
                 nx._SPOOL_DIR = old_spool
 
+    def test_pick_spool_dir_override_and_auto_ssd_cache(self):
+        from types import SimpleNamespace
+        import os
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            hdd = root / 'hdd'
+            override = root / 'override'
+            cache_home = root / 'cache_home'
+            hdd.mkdir()
+            override.mkdir()
+            cache_home.mkdir()
+            old_spool = nx._SPOOL_DIR
+            nx._SPOOL_DIR = str(hdd)
+            needed = 100 * 1024 * 1024
+            try:
+                # Explicit override wins when free space >= needed + 256 MiB.
+                with patch.dict(os.environ, {'NSPBOX_SPOOL_DIR': str(override), 'XDG_CACHE_HOME': str(cache_home)}), \
+                     patch.object(nx.shutil, 'disk_usage', return_value=SimpleNamespace(free=10 * 1024**3)):
+                    self.assertEqual(nx.NczSource._pick_spool_dir(needed), str(override))
+
+                # Explicit override rejected when free space < needed + 256 MiB.
+                def usage_tight_override(p):
+                    return SimpleNamespace(free=(200 * 1024**2) if str(p) == str(override) else (10 * 1024**3))
+                with patch.dict(os.environ, {'NSPBOX_SPOOL_DIR': str(override), 'XDG_CACHE_HOME': str(cache_home)}), \
+                     patch.object(nx.shutil, 'disk_usage', side_effect=usage_tight_override), \
+                     patch.object(nx, '_is_rotational', return_value=False):
+                    self.assertEqual(nx.NczSource._pick_spool_dir(needed), str(hdd))
+
+                # Auto SSD cache chosen when output is rotational, cache is non-rotational, non-tmpfs, >= needed + 4 GiB.
+                def fake_rot(p):
+                    return True if str(p) == str(hdd) else False
+                expected_cache = str(cache_home / 'nsp-box' / 'spool')
+                with patch.dict(os.environ, {'XDG_CACHE_HOME': str(cache_home)}, clear=False):
+                    os.environ.pop('NSPBOX_SPOOL_DIR', None)
+                    with patch.object(nx, '_is_rotational', side_effect=fake_rot), \
+                         patch.object(nx, '_is_tmpfs', return_value=False), \
+                         patch.object(nx.shutil, 'disk_usage', return_value=SimpleNamespace(free=5 * 1024**3)):
+                        self.assertEqual(nx.NczSource._pick_spool_dir(needed), expected_cache)
+
+                    # tmpfs cache is rejected -> falls back to output dir.
+                    with patch.object(nx, '_is_rotational', side_effect=fake_rot), \
+                         patch.object(nx, '_is_tmpfs', return_value=True), \
+                         patch.object(nx.shutil, 'disk_usage', return_value=SimpleNamespace(free=10 * 1024**3)):
+                        self.assertEqual(nx.NczSource._pick_spool_dir(needed), str(hdd))
+
+                    # Insufficient cache space (< needed + 4 GiB) -> falls back to output dir.
+                    def usage_tight_cache(p):
+                        if str(p).startswith(str(cache_home)):
+                            return SimpleNamespace(free=3 * 1024**3)
+                        return SimpleNamespace(free=10 * 1024**3)
+                    with patch.object(nx, '_is_rotational', side_effect=fake_rot), \
+                         patch.object(nx, '_is_tmpfs', return_value=False), \
+                         patch.object(nx.shutil, 'disk_usage', side_effect=usage_tight_cache):
+                        self.assertEqual(nx.NczSource._pick_spool_dir(needed), str(hdd))
+            finally:
+                nx._SPOOL_DIR = old_spool
+
+    def test_ncz_spool_uses_max_size_1_above_threshold(self):
+        import zstandard
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            raw_size = 65 * 1024 * 1024
+            packed = zstandard.ZstdCompressor(level=1).compress(b'Z' * raw_size)
+            ncz = bytearray(0x4000)
+            ncz += b'NCZSECTN' + struct.pack('<Q', 1)
+            ncz += struct.pack('<QQQQ', 0x4000, raw_size, 1, 0) + bytes(32)
+            ncz += packed
+            view = nx.NczSource(BytesSource(bytes(ncz)))
+            seen = []
+            real_spool = tempfile.SpooledTemporaryFile
+
+            def tracked(*args, **kwargs):
+                seen.append(kwargs.get('max_size'))
+                return real_spool(*args, **kwargs)
+
+            old_spool = nx._SPOOL_DIR
+            nx._SPOOL_DIR = str(root)
+            try:
+                with patch('nsp_extract.tempfile.SpooledTemporaryFile', side_effect=tracked), \
+                     patch.object(nx, '_is_rotational', return_value=False):
+                    sp = view._spooled()
+                    try:
+                        self.assertEqual(seen, [1])
+                        sp.seek(0)
+                        self.assertEqual(sp.read(16), b'Z' * 16)
+                        sp.seek(raw_size - 16)
+                        self.assertEqual(sp.read(16), b'Z' * 16)
+                    finally:
+                        sp.close()
+            finally:
+                nx._SPOOL_DIR = old_spool
+
     def _retail_offset_nsz(self, root, block=False):
         """Build a synthetic encrypted NCA wrapped as NCZ with a CTR section at >= 0x4000."""
         import os, zstandard
