@@ -1,6 +1,6 @@
 """NUP interoperability, conversion semantics and hostile-input failure tests."""
 from pathlib import Path
-import hashlib, io, json, os, struct, sys, tempfile, threading, unittest
+import errno, hashlib, io, json, os, struct, sys, tempfile, threading, unittest
 from unittest.mock import patch
 sys.path.insert(0,str(Path(__file__).parent/'src'))
 import nup_format as nf, nup_tools as nt, engine
@@ -177,5 +177,52 @@ class NupTests(unittest.TestCase):
         with nf.Archive(path) as a:
             self.assertEqual(a.packages[0].metadata[0][1],b'My Title')
             a.verify()
+
+    @unittest.skipUnless(sys.platform=='linux','renameat2 is Linux-specific')
+    def test_commit_file_uses_rename_noreplace_on_eperm(self):
+        src=self.root/'out.nup.partial'
+        dst=self.root/'out.nup'
+        payload=b'zero-copy-payload'*1024
+        src.write_bytes(payload)
+        with patch.object(nf.os,'link',side_effect=PermissionError(errno.EPERM,'Operation not permitted')), \
+             patch.object(nf.shutil,'copyfile',side_effect=AssertionError('copyfile must not be called')), \
+             patch.object(nf.shutil,'copyfileobj',side_effect=AssertionError('copyfileobj must not be called')), \
+             patch.object(nf,'_rename_noreplace',wraps=nf._rename_noreplace) as mock_rename:
+            nf.commit_file(src,dst)
+            mock_rename.assert_called_once_with(src,dst)
+        self.assertFalse(src.exists())
+        self.assertEqual(dst.read_bytes(),payload)
+
+    @unittest.skipUnless(sys.platform=='linux','renameat2 is Linux-specific')
+    def test_commit_file_refuses_overwrite_on_eperm_when_target_exists(self):
+        src=self.root/'new.nup.partial'
+        dst=self.root/'existing.nup'
+        src.write_bytes(b'new-data')
+        dst.write_bytes(b'old-data')
+        with patch.object(nf.os,'link',side_effect=PermissionError(errno.EPERM,'Operation not permitted')):
+            with self.assertRaises(FileExistsError):
+                nf.commit_file(src,dst)
+        self.assertTrue(src.exists())
+        self.assertEqual(dst.read_bytes(),b'old-data')
+
+    def test_commit_file_falls_back_to_exclusive_copy_on_enosys(self):
+        src=self.root/'copy.nup.partial'
+        dst=self.root/'copy.nup'
+        payload=b'fallback-copy-data'*512
+        src.write_bytes(payload)
+        with patch.object(nf.os,'link',side_effect=PermissionError(errno.EPERM,'Operation not permitted')), \
+             patch.object(nf,'_rename_noreplace',side_effect=OSError(errno.ENOSYS,'Function not implemented')):
+            nf.commit_file(src,dst)
+        self.assertFalse(src.exists())
+        self.assertEqual(dst.read_bytes(),payload)
+
+        src2=self.root/'copy2.nup.partial'
+        src2.write_bytes(b'should-not-overwrite')
+        with patch.object(nf.os,'link',side_effect=PermissionError(errno.EPERM,'Operation not permitted')), \
+             patch.object(nf,'_rename_noreplace',side_effect=OSError(errno.ENOSYS,'Function not implemented')):
+            with self.assertRaises(FileExistsError):
+                nf.commit_file(src2,dst)
+        self.assertTrue(src2.exists())
+        self.assertEqual(dst.read_bytes(),payload)
 
 if __name__=='__main__':unittest.main()

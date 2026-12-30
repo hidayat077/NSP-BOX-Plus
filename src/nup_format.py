@@ -7,7 +7,7 @@ from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from contextlib import contextmanager
-import base64, hashlib, io, json, os, re, shutil, stat, struct, tempfile, unicodedata, uuid
+import base64, ctypes, errno, hashlib, io, json, os, re, shutil, stat, struct, sys, tempfile, unicodedata, uuid
 import zstandard as zstd
 
 BLOCK=1024*1024
@@ -47,6 +47,50 @@ def path_parts(path):
     for name in parts:safe_name(name)
     return parts
 
+_AT_FDCWD=-100
+_RENAME_NOREPLACE=1
+_LINK_UNSUPPORTED={code for name in ('EPERM','EOPNOTSUPP','ENOTSUP','EINVAL','EXDEV') if (code:=getattr(errno,name,None)) is not None}
+_RENAME_UNSUPPORTED={code for name in ('ENOSYS','EINVAL','EOPNOTSUPP','ENOTSUP','EXDEV') if (code:=getattr(errno,name,None)) is not None}
+_RENAMEAT2_FN=None
+
+def _get_renameat2():
+    global _RENAMEAT2_FN
+    if _RENAMEAT2_FN is not None:
+        return _RENAMEAT2_FN
+    if sys.platform!='linux':
+        raise AttributeError('renameat2 is only supported on Linux')
+    try:
+        libc=ctypes.CDLL('libc.so.6',use_errno=True)
+    except OSError:
+        libc=ctypes.CDLL(None,use_errno=True)
+    fn=libc.renameat2
+    fn.argtypes=(ctypes.c_int,ctypes.c_char_p,ctypes.c_int,ctypes.c_char_p,ctypes.c_uint)
+    fn.restype=ctypes.c_int
+    _RENAMEAT2_FN=fn
+    return fn
+
+def _rename_noreplace(temporary,output):
+    fn=_get_renameat2()
+    ctypes.set_errno(0)
+    rc=fn(_AT_FDCWD,os.fsencode(temporary),_AT_FDCWD,os.fsencode(output),_RENAME_NOREPLACE)
+    if rc!=0:
+        err=ctypes.get_errno()
+        if err==errno.EEXIST:
+            raise FileExistsError(errno.EEXIST,os.strerror(errno.EEXIST),str(output))
+        raise OSError(err,os.strerror(err),str(output))
+
+def _exclusive_copy(temporary,output):
+    created=False
+    try:
+        with temporary.open('rb') as src,output.open('xb') as dst:
+            created=True
+            shutil.copyfileobj(src,dst,RAW_READ_BLOCK)
+    except BaseException:
+        if created:
+            output.unlink(missing_ok=True)
+        raise
+    temporary.unlink()
+
 def commit_file(temporary,output):
     check(None)
     if os.name=='nt':
@@ -54,9 +98,25 @@ def commit_file(temporary,output):
         return
     try:
         os.link(temporary,output)
-    except OSError:
-        # Some Android FUSE mounts refuse hard links on shared storage.
-        shutil.copyfile(temporary,output)
+    except FileExistsError:
+        raise
+    except OSError as exc:
+        if exc.errno not in _LINK_UNSUPPORTED:
+            raise
+        try:
+            _rename_noreplace(temporary,output)
+        except FileExistsError:
+            raise
+        except AttributeError:
+            _exclusive_copy(temporary,output)
+            return
+        except OSError as r_exc:
+            if r_exc.errno==errno.EEXIST:
+                raise FileExistsError(errno.EEXIST,os.strerror(errno.EEXIST),str(output)) from r_exc
+            if r_exc.errno not in _RENAME_UNSUPPORTED:
+                raise
+            _exclusive_copy(temporary,output)
+        return
     temporary.unlink()
 
 @dataclass
