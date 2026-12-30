@@ -8,6 +8,7 @@ does not include Nintendo code, keys or content.
 # levels, and DLC only; XCZ, NCA0, AES-XTS sections and personalised tickets are not
 # handled. Non-block NCZ is decompressed into a spooled temp file once per read
 # pass; block NCZ (the common form) is decompressed per block without a temp file.
+from collections import OrderedDict
 from pathlib import Path
 import json
 import os
@@ -22,6 +23,7 @@ except ImportError as exc:  # pragma: no cover - dependency guard
     raise ImportError('NSP extraction requires the cryptography package.') from exc
 
 CHUNK = 1 << 20
+CRYPTO_CHUNK = 8 << 20
 NCA_MAGICS = (b'NCA3', b'NCA2')
 
 # Non-block NCZ needs one sequential decompression into a spool. Keep that
@@ -189,11 +191,18 @@ class CtrSource(Source):
     def read(self, pos, size):
         if pos < 0 or size < 0 or pos + size > self.size:
             raise ExtractError('Read past end of section')
+        if size == 0:
+            return b''
+        absolute = self.abs_start + pos
+        pre = absolute & 15
+        if pre + size <= CRYPTO_CHUNK:
+            tmp = self.raw.read(pos - pre, pre + size)
+            return ctr_bytes(self.key, self.upper, absolute - pre, tmp)[pre:]
         out = bytearray()
         while size:
             absolute = self.abs_start + pos
             pre = absolute & 15
-            take = min(size, CHUNK - pre)
+            take = min(size, CRYPTO_CHUNK - pre)
             tmp = self.raw.read(pos - pre, pre + take)
             out += ctr_bytes(self.key, self.upper, absolute - pre, tmp)[pre:]
             pos += take
@@ -233,6 +242,15 @@ class PatchedSource(Source):
         self.base, self.patch = base, patch
 
     def read(self, pos, size):
+        if pos < 0 or size < 0 or pos + size > self.size:
+            raise ExtractError('Read past end of patched data')
+        if size == 0:
+            return b''
+        i = floor_index(self.virt, pos)
+        end = self.virt[i + 1] if i + 1 < len(self.virt) else self.size
+        if pos + size <= end:
+            src = self.base if self.storages[i] == 0 else self.patch
+            return src.read(self.phys[i] + (pos - self.virt[i]), size)
         out = bytearray()
         while size:
             i = floor_index(self.virt, pos)
@@ -642,17 +660,19 @@ class NczSource(Source):
         magic = source.read(pos, 8)
         self._zstd = zstandard.ZstdDecompressor()
         self._spool = None
-        self._cache = (-1, b'')
+        self._cache = OrderedDict()
+        self._cache_bytes = 0
+        self._cache_limit = 16 * 1024 * 1024
+        self._cache_count = 64
         if magic == b'NCZBLOCK':
             head = source.read(pos, 24)
             exponent = head[11]
             blocks = u32(head, 12)
             if not 14 <= exponent <= 32 or not 0 < blocks <= (1 << 20):
                 raise ExtractError('Corrupt NCZBLOCK header')
-            sizes = []
-            for i in range(blocks):
-                check_cancel(cancel)
-                sizes.append(u32(source.read(pos + 24 + 4 * i, 4), 0))
+            check_cancel(cancel)
+            raw_sizes = source.read(pos + 24, 4 * blocks)
+            sizes = list(struct.unpack(f'<{blocks}I', raw_sizes))
             check_cancel(cancel)
             self.block_size = 1 << exponent
             self.block_sizes = sizes
@@ -672,8 +692,9 @@ class NczSource(Source):
         check_cancel(self.cancel)
         if index < 0 or index >= len(self.block_sizes):
             raise ExtractError('NCZ block index out of range')
-        cached_index, cached = self._cache
-        if cached_index == index:
+        cached = self._cache.get(index)
+        if cached is not None:
+            self._cache.move_to_end(index)
             return cached
         offset = self._block_offsets[index]
         packed = self.source.read(offset, self.block_sizes[index])
@@ -683,7 +704,12 @@ class NczSource(Source):
         check_cancel(self.cancel)
         if len(plain) != expected:
             raise ExtractError('NCZ block decompressed to an unexpected size')
-        self._cache = (index, plain)
+        self._cache[index] = plain
+        self._cache_bytes += len(plain)
+        while len(self._cache) > 1 and (len(self._cache) > self._cache_count
+                                         or self._cache_bytes > self._cache_limit):
+            _, old = self._cache.popitem(last=False)
+            self._cache_bytes -= len(old)
         return plain
 
     def _spooled(self):

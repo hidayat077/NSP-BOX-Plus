@@ -5,11 +5,13 @@ All public operations use bounded reads, cancellation and exclusive final commit
 """
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from contextlib import contextmanager
 import base64, hashlib, io, json, os, re, shutil, stat, struct, tempfile, unicodedata, uuid
 import zstandard as zstd
 
 BLOCK=1024*1024
+RAW_READ_BLOCK=4*1024*1024
 LARGE_FILE=256*1024*1024
 MAX_ZSTD_WINDOW=1024*1024*1024  # The backend enforces this value in BYTES.
 NONE=0xffffffff
@@ -139,21 +141,33 @@ def dedup_stream(source,prefixes,seen,cancel,on_read):
         if extent is not None:yield None,None,digest,extent;return
     with source.opener() as stream:yield stream,b'',digest,None
 
-def write_extent(out,source,stream,first,level,large_raw,cancel,on_read,known_digest=None):
+def write_extent(out,source,stream,first,level,large_raw,cancel,on_read,known_digest=None,executor=None):
     start=out.tell();codec=bool(level) and not (large_raw and source.size>LARGE_FILE) and source.size>0
-    h=hashlib.sha256();count=0;failed=False
-    try:compressor=zstd.ZstdCompressor(level=level,write_content_size=True).compressobj(size=source.size) if codec else None
-    except zstd.ZstdError:compressor=None;codec=False
-    b=first or stream.read(BLOCK)
-    while b:
-        check(cancel);count+=len(b);require(count<=source.size,'Source grew during packaging.');h.update(b)
-        try:
-            if not failed:out.write(compressor.compress(b) if compressor else b)
-        except zstd.ZstdError:failed=True;compressor=None
-        on_read(count);b=stream.read(BLOCK)
-        # Early raw fallback avoids compressing the rest of an incompressible file.
-        if compressor and out.tell()-start>=source.size:failed=True;compressor=None
-    require(count==source.size,'Source shrank during packaging.')
+    read_size=BLOCK if codec else RAW_READ_BLOCK
+    h=hashlib.sha256();count=0;failed=False;future=None
+    try:
+        try:compressor=zstd.ZstdCompressor(level=level,write_content_size=True).compressobj(size=source.size) if codec else None
+        except zstd.ZstdError:compressor=None;codec=False;read_size=RAW_READ_BLOCK
+        b=first or stream.read(read_size)
+        future=executor.submit(stream.read,read_size) if executor is not None and b and len(b)<source.size else None
+        while b:
+            check(cancel);count+=len(b);require(count<=source.size,'Source grew during packaging.');h.update(b)
+            try:
+                if not failed:out.write(compressor.compress(b) if compressor else b)
+            except zstd.ZstdError:failed=True;compressor=None
+            on_read(count)
+            if future is not None:
+                b=future.result();future=None
+                if b and count<source.size:future=executor.submit(stream.read,read_size)
+            else:
+                b=stream.read(read_size) if count<source.size else b''
+            # Early raw fallback avoids compressing the rest of an incompressible file.
+            if compressor and out.tell()-start>=source.size:failed=True;compressor=None
+        require(count==source.size,'Source shrank during packaging.')
+    finally:
+        if future is not None:
+            try:future.result()
+            except BaseException:pass
     if compressor:
         try:out.write(compressor.flush())
         except zstd.ZstdError:failed=True
@@ -209,7 +223,7 @@ def pack(packages,output,level=3,large_raw=True,verify=True,notify=lambda *a:Non
     require(shutil.disk_usage(output.parent).free>=total+bloboff+32*1024*1024,'Not enough free space for the worst-case NUP size.')
     temp=output.with_name(output.name+'.'+uuid.uuid4().hex[:10]+'.partial')
     try:
-        with temp.open('xb+') as out:
+        with temp.open('xb+') as out, ThreadPoolExecutor(max_workers=1,thread_name_prefix='nup-read') as reader:
             out.write(bytes(bloboff))
             for node in files:
                 check(cancel);source=node[1];source.validate()
@@ -219,7 +233,7 @@ def pack(packages,output,level=3,large_raw=True,verify=True,notify=lambda *a:Non
                         off,size,enc=extent;node[2:]=[off,size,known,enc];duplicate_files+=1
                     else:
                         start=align(out.tell());out.write(bytes(start-out.tell()))
-                        stored,digest,codec=write_extent(out,source,stream,first,level,large_raw,cancel,on_read,known)
+                        stored,digest,codec=write_extent(out,source,stream,first,level,large_raw,cancel,on_read,known,reader)
                         if source.size==0:node[2:]=[0,0,digest,0]
                         else:node[2:]=[start,stored,digest,codec];seen[(digest,source.size)]=(start,stored,codec)
                 done+=source.size
@@ -383,14 +397,26 @@ class Archive:
                 check(self.cancel);count+=len(b);require(count<=size,'Decompressed file exceeds its declared size.');h.update(b);yield b
         require(count==size and h.digest()==digest,'File SHA-256 mismatch: '+self.files[index][0])
     def verify(self,notify=lambda *a:None):
-        total=self.stats['uncompressed'];done=0;verified_extents=set()
+        check(self.cancel)
+        seen=set();unique=[]
         for i,file in enumerate(self.files):
-            check(self.cancel);key=file[1:]
-            if key in verified_extents:done+=file[1]
-            else:
-                for b in self.file_chunks(i):done+=len(b);notify('Verifying NUP files',100*done/max(total,1))
-                verified_extents.add(key)
-            notify('Verifying NUP files',100*done/max(total,1))
+            key=file[1:]
+            if key not in seen:seen.add(key);unique.append((i,file[1]))
+        total=sum(size for _,size in unique);done=0
+        def verify_one(index):
+            for b in self.file_chunks(index):
+                yield len(b)
+        workers=min(4,max(1,os.cpu_count() or 1))
+        if workers<=1 or len(unique)<2:
+            for index,size in unique:
+                for n in verify_one(index):
+                    done+=n;notify('Verifying NUP files',100*done/max(total,1))
+                notify('Verifying NUP files',100*done/max(total,1))
+        else:
+            with ThreadPoolExecutor(max_workers=workers,thread_name_prefix='nup-verify') as pool:
+                futures=[pool.submit(lambda i=index:sum(verify_one(i))) for index,_ in unique]
+                for future in as_completed(futures):
+                    done+=future.result();notify('Verifying NUP files',100*done/max(total,1))
         self.unchanged();return dict(self.stats,verified=True)
     def inspect(self):
         return dict(self.stats,packages_info=[{'index':i,'kind':KINDS[p.kind],'title_id':f'{p.title_id:016X}','version':p.version,'flags':p.flags,
