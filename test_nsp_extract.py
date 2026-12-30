@@ -605,6 +605,22 @@ class PlaintextTests(unittest.TestCase):
             if nca.source._spool is not None:
                 nca.source._spool.close()
 
+    def test_trace_mem_noop_and_logs_when_enabled(self):
+        import os
+        with tempfile.TemporaryDirectory() as tmp:
+            log = Path(tmp) / 'mem.log'
+            with patch.dict(os.environ, {'NSPBOX_TRACE_MEM_LOG': str(log)}, clear=False):
+                os.environ.pop('NSPBOX_TRACE_MEM', None)
+                nx.trace_mem('disabled-stage')
+                self.assertFalse(log.exists())
+            with patch.dict(os.environ, {'NSPBOX_TRACE_MEM': '1', 'NSPBOX_TRACE_MEM_LOG': str(log)}):
+                nx.trace_mem('enabled-stage', 'detail=ok')
+            text = log.read_text(encoding='utf-8')
+            self.assertIn('MEM enabled-stage:', text)
+            self.assertIn('detail=ok', text)
+            if Path('/proc/self/status').exists():
+                self.assertIn('VmRSS=', text)
+
     def test_block_nsz_to_nsp(self):
         import verify_format as vf
         with tempfile.TemporaryDirectory() as tmp:

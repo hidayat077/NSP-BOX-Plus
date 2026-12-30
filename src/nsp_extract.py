@@ -16,6 +16,7 @@ import shutil
 import struct
 import sys
 import tempfile
+import time
 
 try:
     from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
@@ -89,6 +90,39 @@ def _fadvise(fd, offset, length, advice):
         fn(fd, offset, length, advice)
     except (OSError, ValueError):
         pass
+
+
+def trace_mem(stage, extra=''):
+    if os.environ.get('NSPBOX_TRACE_MEM') != '1':
+        return
+    fields = {}
+    try:
+        with open('/proc/self/status', 'r', encoding='ascii', errors='replace') as fh:
+            for line in fh:
+                for key in ('VmPeak', 'VmSize', 'VmRSS', 'VmSwap'):
+                    if line.startswith(key + ':'):
+                        fields[key] = ' '.join(line.split()[1:])
+                        break
+    except OSError:
+        pass
+    stamp = time.strftime('%Y-%m-%dT%H:%M:%S')
+    metrics = ' '.join(f'{k}={fields[k]}' for k in ('VmPeak', 'VmSize', 'VmRSS', 'VmSwap') if k in fields)
+    tail = f' {extra}' if extra else ''
+    line = f'[{stamp}] MEM {stage}: {metrics}{tail}\n'
+    log_path = os.environ.get('NSPBOX_TRACE_MEM_LOG')
+    if log_path:
+        try:
+            with open(log_path, 'a', encoding='utf-8') as out:
+                out.write(line)
+            return
+        except OSError:
+            pass
+    if sys.stderr:
+        try:
+            sys.stderr.write(line)
+            sys.stderr.flush()
+        except OSError:
+            pass
 
 
 def _default_spool_cache_dir():
@@ -846,6 +880,7 @@ class NczSource(Source):
             # disk without buffering and copying 64 MiB first.
             max_mem = 1 if self.stream_size > _SPOOL_MEM_THRESHOLD else _SPOOL_MEM_THRESHOLD
             print('NSPBOX spool dir:', spool_dir, 'tempdir:', tempfile.tempdir, flush=True)
+            trace_mem('ncz_spool:start', f'dir={spool_dir} stream_size={self.stream_size}')
             spool = tempfile.SpooledTemporaryFile(max_size=max_mem, dir=spool_dir)
             try:
                 source = self.source
@@ -897,6 +932,7 @@ class NczSource(Source):
                     except (OSError, ValueError, AttributeError):
                         pass
                 self._spool = spool
+                trace_mem('ncz_spool:done', f'written={written} rolled={bool(getattr(spool, "_rolled", False))}')
             except BaseException:
                 spool.close()
                 raise
@@ -1398,6 +1434,7 @@ def build_jobs(base_c, update_c, dlc_containers, keys, exefs, romfs, control, dl
                 for name, off, size in romfs_entries(img):
                     check_cancel(cancel)
                     jobs.append((f'romfs/{safe_name(name)}', img, off, size))
+                trace_mem('romfs_entries:done', f'jobs={len(jobs)}')
 
         if control:
             controls = [n for n in all_ncas if n.content_type == Nca.CONTROL]
@@ -1732,6 +1769,7 @@ def nsp_to_nup_dlc(paths, output, prod_keys=None, title_keys=None,
     if output.exists():
         raise ExtractError('Choose a new output file; existing files are never overwritten.')
     check_cancel(cancel)
+    trace_mem('nsp_to_nup_dlc:start', f'output={output}')
     notify('Loading keys', 0)
     keys = Keys.load(prod_keys, title_keys)
     opened, packages, dlcs, total_files = [], [], [], 0
@@ -1847,6 +1885,7 @@ def nsp_to_nup(path, output, prod_keys=None, title_keys=None, update=None, dlc=(
     if output.exists():
         raise ExtractError('Choose a new output file; existing files are never overwritten.')
     check_cancel(cancel)
+    trace_mem('nsp_to_nup:start', f'output={output}')
     notify('Loading keys', 0)
     keys = Keys.load(prod_keys, title_keys)
     containers = []

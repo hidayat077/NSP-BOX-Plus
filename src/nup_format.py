@@ -7,7 +7,7 @@ from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from contextlib import contextmanager
-import base64, ctypes, errno, hashlib, io, json, os, re, shutil, stat, struct, sys, tempfile, threading, unicodedata, uuid
+import base64, ctypes, errno, hashlib, io, json, os, re, shutil, stat, struct, sys, tempfile, threading, time, unicodedata, uuid
 import zstandard as zstd
 
 BLOCK=1024*1024
@@ -25,6 +25,37 @@ FILE=struct.Struct('<IIQQQ32sBBH12s')
 
 def check(cancel):
     if cancel is not None and cancel.is_set():raise InterruptedError('NUP operation cancelled.')
+
+def trace_mem(stage,extra=''):
+    if os.environ.get('NSPBOX_TRACE_MEM')!='1':
+        return
+    fields={}
+    try:
+        with open('/proc/self/status','r',encoding='ascii',errors='replace') as fh:
+            for line in fh:
+                for key in ('VmPeak','VmSize','VmRSS','VmSwap'):
+                    if line.startswith(key+':'):
+                        fields[key]=' '.join(line.split()[1:])
+                        break
+    except OSError:
+        pass
+    stamp=time.strftime('%Y-%m-%dT%H:%M:%S')
+    metrics=' '.join(f'{k}={fields[k]}' for k in ('VmPeak','VmSize','VmRSS','VmSwap') if k in fields)
+    tail=f' {extra}' if extra else ''
+    line=f'[{stamp}] MEM {stage}: {metrics}{tail}\n'
+    log_path=os.environ.get('NSPBOX_TRACE_MEM_LOG')
+    if log_path:
+        try:
+            with open(log_path,'a',encoding='utf-8') as out:
+                out.write(line)
+            return
+        except OSError:
+            pass
+    if sys.stderr:
+        try:
+            sys.stderr.write(line);sys.stderr.flush()
+        except OSError:
+            pass
 
 def align(n):return (n+15)//16*16
 def require(condition,message):
@@ -283,6 +314,8 @@ def pack(packages,output,level=3,large_raw=True,verify=True,notify=lambda *a:Non
     require(shutil.disk_usage(output.parent).free>=total+bloboff+32*1024*1024,'Not enough free space for the worst-case NUP size.')
     temp=output.with_name(output.name+'.'+uuid.uuid4().hex[:10]+'.partial')
     try:
+        trace_mem('pack:start',f'files={len(files)} total={total}')
+        next_trace=1<<30
         with temp.open('xb+') as out, ThreadPoolExecutor(max_workers=1,thread_name_prefix='nup-read') as reader:
             out.write(bytes(bloboff))
             for node in files:
@@ -297,6 +330,9 @@ def pack(packages,output,level=3,large_raw=True,verify=True,notify=lambda *a:Non
                         if source.size==0:node[2:]=[0,0,digest,0]
                         else:node[2:]=[start,stored,digest,codec];seen[(digest,source.size)]=(start,stored,codec)
                 done+=source.size
+                if done>=next_trace:
+                    trace_mem('pack:progress',f'done={done}/{total}')
+                    while next_trace<=done:next_trace+=1<<30
             meta=[]
             for p in packages:
                 data=tlv_bytes(p.metadata);require(len(data)<=32*1024*1024,'Package metadata exceeds 32 MiB.')
@@ -324,7 +360,11 @@ def pack(packages,output,level=3,large_raw=True,verify=True,notify=lambda *a:Non
         for p in packages:
             for source in p.files.values():source.validate()
         if source_guard:source_guard()
-        check(cancel);commit_file(temp,output);notify('NUP ready',100)
+        check(cancel)
+        trace_mem('commit_file:start',f'output={output}')
+        commit_file(temp,output)
+        trace_mem('commit_file:done',f'output={output}')
+        notify('NUP ready',100)
         return {'output':str(output),'size':end,'source_size':total,'saved_bytes':total-end,'verified':verify,'packages':len(packages),'duplicate_files_skipped':duplicate_files}
     finally:
         if temp.exists():temp.unlink()
@@ -541,6 +581,7 @@ class Archive:
         unique.sort(key=lambda item:(self.files[item[0]][2],item[0]))
         total=sum(size for _,size in unique);done=0
         workers=self._resolve_verify_workers(workers)
+        trace_mem('verify:start',f'workers={workers} extents={len(unique)} total={total}')
         prev_local=getattr(self,'_verify_local',None)
         if workers<=1 or len(unique)<2:
             with self.path.open('rb') as fh:
@@ -577,7 +618,9 @@ class Archive:
                 self._verify_local=prev_local
                 for fh in handles:
                     fh.close()
-        self.unchanged();return dict(self.stats,verified=True)
+        self.unchanged()
+        trace_mem('verify:done',f'done={done}')
+        return dict(self.stats,verified=True)
     def inspect(self):
         return dict(self.stats,packages_info=[{'index':i,'kind':KINDS[p.kind],'title_id':f'{p.title_id:016X}','version':p.version,'flags':p.flags,
           'files':len(p.files),'metadata_types':[f'{t:04X}' for t,d in p.metadata],
