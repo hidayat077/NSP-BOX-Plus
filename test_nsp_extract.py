@@ -325,6 +325,61 @@ class PlaintextTests(unittest.TestCase):
                 nx.nsp_to_nsp(nsz, root / 'spool.nsp', prod_keys=prod)
             self.assertIn(str(root), seen)
 
+    def test_ncz_spool_falls_back_when_output_dir_refuses_temp_files(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            fallback = root / 'cache'
+            fallback.mkdir()
+            old_spool = nx._SPOOL_DIR
+            old_temp = tempfile.tempdir
+            nx._SPOOL_DIR = str(root)
+            tempfile.tempdir = str(fallback)
+            try:
+                with patch('tempfile.NamedTemporaryFile', side_effect=PermissionError('O_EXCL refused')):
+                    self.assertEqual(nx.NczSource._pick_spool_dir(), str(fallback))
+            finally:
+                nx._SPOOL_DIR = old_spool
+                tempfile.tempdir = old_temp
+
+    def test_ncz_spool_bounds_decompression_chunk_size(self):
+        import zstandard
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            raw_size = 24 * 1024 * 1024  # Highly compressible (> 4 MiB chunk cap)
+            packed = zstandard.ZstdCompressor(level=3).compress(b'\0' * raw_size)
+            header = bytearray(0x4000)
+            ncz = bytearray(header)
+            ncz += b'NCZSECTN' + struct.pack('<Q', 1)
+            ncz += struct.pack('<QQQQ', 0x4000, raw_size, 1, 0) + bytes(32)
+            ncz += packed
+            src = BytesSource(bytes(ncz))
+            view = nx.NczSource(src)
+            writes = []
+            real_spool = tempfile.SpooledTemporaryFile
+
+            def tracked(*args, **kwargs):
+                sp = real_spool(*args, **kwargs)
+                orig_write = sp.write
+
+                def rec(data):
+                    writes.append(len(data))
+                    return orig_write(data)
+
+                sp.write = rec
+                return sp
+
+            old_spool = nx._SPOOL_DIR
+            nx._SPOOL_DIR = str(root)
+            try:
+                with patch('nsp_extract.tempfile.SpooledTemporaryFile', side_effect=tracked):
+                    data = view._spooled()
+                    self.assertEqual(sum(writes), raw_size)
+                    self.assertTrue(writes and max(writes) <= 4 * 1024 * 1024,
+                                    f'unbounded spool write: max={max(writes) if writes else 0}')
+                    data.close()
+            finally:
+                nx._SPOOL_DIR = old_spool
+
     def test_block_nsz_to_nsp(self):
         import verify_format as vf
         with tempfile.TemporaryDirectory() as tmp:

@@ -712,34 +712,59 @@ class NczSource(Source):
             self._cache_bytes -= len(old)
         return plain
 
+    @staticmethod
+    def _pick_spool_dir():
+        import tempfile
+        # Prefer the output disk (_SPOOL_DIR) so large non-block NCZs do not
+        # fill a small /tmp tmpfs. Probe writability with O_EXCL because Android
+        # external storage can exist as a directory yet refuse temp files, in
+        # which case fall back to Python's verified tempdir (e.g. app cache).
+        if _SPOOL_DIR and os.path.isdir(_SPOOL_DIR):
+            try:
+                with tempfile.NamedTemporaryFile(dir=_SPOOL_DIR, prefix='.nspbox-probe-', delete=True):
+                    return _SPOOL_DIR
+            except OSError:
+                pass
+        return tempfile.tempdir
+
     def _spooled(self):
         if self._spool is None:
             import tempfile
-            # The preferred spool dir is beside the output, but on Android that
-            # path may not be usable for temp files. Fall back to the default
-            # tempdir (app-private cache) when it is not a real directory.
-            # Always use Python's verified writable tempdir. Chaquopy reports
-            # sys.platform == 'linux', so platform checks cannot detect it, and
-            # external-storage paths may exist while refusing O_EXCL temp files.
-            spool_dir = tempfile.tempdir or _SPOOL_DIR
+            spool_dir = self._pick_spool_dir()
             print('NSPBOX spool dir:', spool_dir, 'tempdir:', tempfile.tempdir, flush=True)
             spool = tempfile.SpooledTemporaryFile(max_size=64 * 1024 * 1024, dir=spool_dir)
             try:
-                dec = self._zstd.decompressobj()
-                done = 0
-                remaining = self.source.size - self.stream_start
-                while remaining:
-                    check_cancel(self.cancel)
-                    n = min(4 * 1024 * 1024, remaining)
-                    out = dec.decompress(self.source.read(self.stream_start + done, n))
-                    if out:
+                source = self.source
+                start = self.stream_start
+                cancel = self.cancel
+                state = [0, source.size - start]
+
+                class _Stream:
+                    def read(self, n=-1):
+                        check_cancel(cancel)
+                        rem = state[1]
+                        if rem <= 0:
+                            return b''
+                        take = rem if (n is None or n < 0) else min(n, rem)
+                        data = source.read(start + state[0], take)
+                        state[0] += len(data)
+                        state[1] -= len(data)
+                        return data
+
+                chunk_size = 4 * 1024 * 1024
+                with self._zstd.stream_reader(
+                    _Stream(),
+                    read_size=chunk_size,
+                    read_across_frames=False,
+                    closefd=False,
+                ) as reader:
+                    while True:
+                        check_cancel(cancel)
+                        out = reader.read(chunk_size)
+                        if not out:
+                            break
                         spool.write(out)
-                    done += n
-                    remaining -= n
-                check_cancel(self.cancel)
-                tail = dec.flush()
-                if tail:
-                    spool.write(tail)
+                check_cancel(cancel)
                 spool.flush()
                 self._spool = spool
             except BaseException:
