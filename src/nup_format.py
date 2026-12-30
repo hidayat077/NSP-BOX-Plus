@@ -7,7 +7,7 @@ from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from contextlib import contextmanager
-import base64, ctypes, errno, hashlib, io, json, os, re, shutil, stat, struct, sys, tempfile, unicodedata, uuid
+import base64, ctypes, errno, hashlib, io, json, os, re, shutil, stat, struct, sys, tempfile, threading, unicodedata, uuid
 import zstandard as zstd
 
 BLOCK=1024*1024
@@ -329,6 +329,40 @@ def pack(packages,output,level=3,large_raw=True,verify=True,notify=lambda *a:Non
     finally:
         if temp.exists():temp.unlink()
 
+def _is_rotational(path):
+    if sys.platform!='linux':
+        return None
+    try:
+        st=os.stat(path)
+        dev=f'{os.major(st.st_dev)}:{os.minor(st.st_dev)}'
+    except OSError:
+        return None
+    for rel in (f'/sys/dev/block/{dev}/queue/rotational',f'/sys/dev/block/{dev}/../queue/rotational'):
+        try:
+            raw=Path(rel).read_text(encoding='ascii').strip()
+            if raw=='0':
+                return False
+            if raw=='1':
+                return True
+        except OSError:
+            continue
+    return None
+
+def _fadvise(fd,offset,length,advice):
+    fn=getattr(os,'posix_fadvise',None)
+    if fn is None or advice is None:
+        return
+    try:
+        fn(fd,offset,length,advice)
+    except (OSError,ValueError):
+        pass
+
+def _fadvise_sequential(fh):
+    try:
+        _fadvise(fh.fileno(),0,0,getattr(os,'POSIX_FADV_SEQUENTIAL',None))
+    except (OSError,ValueError,io.UnsupportedOperation):
+        pass
+
 class Slice(io.RawIOBase):
     def __init__(self,path,offset,size):self.f=Path(path).open('rb');self.f.seek(offset);self.left=size
     def readable(self):return True
@@ -337,6 +371,17 @@ class Slice(io.RawIOBase):
     def read(self,n=-1):
         data=self.f.read(self.left if n<0 else min(n,self.left));self.left-=len(data);return data
     def close(self):self.f.close();super().close()
+
+class SliceHandle(io.RawIOBase):
+    """Bounded read view over a shared, already-open file handle (does not close it)."""
+    def __init__(self,handle,offset,size):self.f=handle;self.f.seek(offset);self.left=size
+    def readable(self):return True
+    def readinto(self,b):
+        if self.left<=0:return 0
+        data=self.f.read(min(len(b),self.left));b[:len(data)]=data;self.left-=len(data);return len(data)
+    def read(self,n=-1):
+        if self.left<=0:return b''
+        data=self.f.read(self.left if n<0 else min(n,self.left));self.left-=len(data);return data
 
 class Archive:
     def __init__(self,path,cancel=None):
@@ -452,31 +497,86 @@ class Archive:
         finally:raw.close()
     def file_chunks(self,index):
         _,size,off,stored,digest,codec=self.files[index];h=hashlib.sha256();count=0
-        with self.open_file(index) as source:
-            while b:=source.read(min(BLOCK,size-count+1)):
-                check(self.cancel);count+=len(b);require(count<=size,'Decompressed file exceeds its declared size.');h.update(b);yield b
+        fh=getattr(getattr(self,'_verify_local',None),'fh',None)
+        if fh is not None:
+            raw=SliceHandle(fh,off,stored)
+            try:
+                if codec:
+                    with zstd.ZstdDecompressor(max_window_size=MAX_ZSTD_WINDOW).stream_reader(raw,read_across_frames=False,closefd=False) as reader:
+                        while b:=reader.read(min(BLOCK,size-count+1)):
+                            check(self.cancel);count+=len(b);require(count<=size,'Decompressed file exceeds its declared size.');h.update(b);yield b
+                else:
+                    while b:=raw.read(min(BLOCK,size-count+1)):
+                        check(self.cancel);count+=len(b);require(count<=size,'Decompressed file exceeds its declared size.');h.update(b);yield b
+            finally:
+                raw.close()
+                if size>64*1024*1024 and stored>0:
+                    try:_fadvise(fh.fileno(),off,stored,getattr(os,'POSIX_FADV_DONTNEED',None))
+                    except (OSError,ValueError,io.UnsupportedOperation):pass
+        else:
+            with self.open_file(index) as source:
+                while b:=source.read(min(BLOCK,size-count+1)):
+                    check(self.cancel);count+=len(b);require(count<=size,'Decompressed file exceeds its declared size.');h.update(b);yield b
         require(count==size and h.digest()==digest,'File SHA-256 mismatch: '+self.files[index][0])
-    def verify(self,notify=lambda *a:None):
+    def _resolve_verify_workers(self,workers):
+        if workers is not None:
+            return max(1,int(workers))
+        env=os.environ.get('NSPBOX_VERIFY_WORKERS')
+        if env:
+            try:
+                val=int(env)
+                if val>=1:return val
+            except ValueError:
+                pass
+        if _is_rotational(self.path) is False:
+            return min(4,max(1,os.cpu_count() or 1))
+        return 1
+    def verify(self,notify=lambda *a:None,workers=None):
         check(self.cancel)
         seen=set();unique=[]
         for i,file in enumerate(self.files):
             key=file[1:]
             if key not in seen:seen.add(key);unique.append((i,file[1]))
+        # Read extents in ascending physical offset order to eliminate seek thrashing on HDDs.
+        unique.sort(key=lambda item:(self.files[item[0]][2],item[0]))
         total=sum(size for _,size in unique);done=0
-        def verify_one(index):
-            for b in self.file_chunks(index):
-                yield len(b)
-        workers=min(4,max(1,os.cpu_count() or 1))
+        workers=self._resolve_verify_workers(workers)
+        prev_local=getattr(self,'_verify_local',None)
         if workers<=1 or len(unique)<2:
-            for index,size in unique:
-                for n in verify_one(index):
-                    done+=n;notify('Verifying NUP files',100*done/max(total,1))
-                notify('Verifying NUP files',100*done/max(total,1))
+            with self.path.open('rb') as fh:
+                _fadvise_sequential(fh)
+                local=threading.local()
+                local.fh=fh
+                self._verify_local=local
+                try:
+                    for index,size in unique:
+                        for b in self.file_chunks(index):
+                            done+=len(b);notify('Verifying NUP files',100*done/max(total,1))
+                        notify('Verifying NUP files',100*done/max(total,1))
+                finally:
+                    self._verify_local=prev_local
         else:
-            with ThreadPoolExecutor(max_workers=workers,thread_name_prefix='nup-verify') as pool:
-                futures=[pool.submit(lambda i=index:sum(verify_one(i))) for index,_ in unique]
-                for future in as_completed(futures):
-                    done+=future.result();notify('Verifying NUP files',100*done/max(total,1))
+            local=threading.local()
+            handles=[]
+            lock=threading.Lock()
+            self._verify_local=local
+            def run_one(index):
+                if getattr(local,'fh',None) is None:
+                    fh=self.path.open('rb')
+                    _fadvise_sequential(fh)
+                    local.fh=fh
+                    with lock:
+                        handles.append(fh)
+                return sum(len(b) for b in self.file_chunks(index))
+            try:
+                with ThreadPoolExecutor(max_workers=workers,thread_name_prefix='nup-verify') as pool:
+                    futures=[pool.submit(run_one,index) for index,_ in unique]
+                    for future in as_completed(futures):
+                        done+=future.result();notify('Verifying NUP files',100*done/max(total,1))
+            finally:
+                self._verify_local=prev_local
+                for fh in handles:
+                    fh.close()
         self.unchanged();return dict(self.stats,verified=True)
     def inspect(self):
         return dict(self.stats,packages_info=[{'index':i,'kind':KINDS[p.kind],'title_id':f'{p.title_id:016X}','version':p.version,'flags':p.flags,

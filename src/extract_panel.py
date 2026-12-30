@@ -48,7 +48,9 @@ class ExtractPanel(AmbientFrame):
         self.includes = {name: tk.BooleanVar(self, value=True)
                          for name in ('ExeFS', 'RomFS', 'Control', 'DLC')}
         self.mode = tk.StringVar(self, value=MODES[0])
+        self.verify = tk.BooleanVar(self, value=True)
         self._layout()
+        self._update_verify_state()
         self.input.trace_add('write', self.changed)
         self.dlc_paths.trace_add('write', self.changed)
         self.job = self.after(90, self.poll)
@@ -107,6 +109,8 @@ class ExtractPanel(AmbientFrame):
         self.mode_box = ttk.Combobox(options.inner, textvariable=self.mode, values=MODES, state='readonly')
         self.mode_box.pack(anchor='w', fill='x', pady=(6, 0))
         self.controls.append(self.mode_box)
+        self.verify_check = Check(options.inner, 'Verify after building', self.verify, kind='verify')
+        self.verify_check.pack(anchor='w', fill='x', pady=(8, 0))
         self.mode.trace_add('write', self.mode_changed)
         self.label(options.inner, 'Output', color=TEXT, size=10).pack(anchor='w', pady=(14, 5))
         out_row = tk.Frame(options.inner, bg=PANEL)
@@ -187,7 +191,12 @@ class ExtractPanel(AmbientFrame):
         self.output.set(automatic_output(value, self.custom_output, self.mode.get()))
         self.status.set('Ready.')
 
+    def _update_verify_state(self):
+        enabled = (not self.busy) and self.mode.get() in (MODES[1], MODES[3])
+        self.verify_check.configure(state='normal' if enabled else 'disabled')
+
     def mode_changed(self, *args):
+        self._update_verify_state()
         self.changed()
 
     def changed(self, *args):
@@ -199,6 +208,7 @@ class ExtractPanel(AmbientFrame):
         self.busy = value
         for control in self.controls + [self.start_button]:
             control.configure(state='disabled' if value else 'normal')
+        self._update_verify_state()
         self.cancel_button.configure(state='normal' if value else 'disabled')
 
     def start(self):
@@ -236,6 +246,7 @@ class ExtractPanel(AmbientFrame):
         update = self.update_path.get().strip() or None
         includes = dict(self.includes)
         include_values = {name: var.get() for name, var in includes.items()}
+        verify = bool(self.verify.get())
         self.set_busy(True)
         self.cancel_event.clear()
         self.progress['value'] = 0
@@ -288,7 +299,7 @@ class ExtractPanel(AmbientFrame):
                     if not paths:
                         raise ValueError('Choose a DLC NSP first.')
                     if mode in (MODES[1], MODES[3]):
-                        result = nsp_extract.nsp_to_nup_dlc(paths, output, **options)
+                        result = nsp_extract.nsp_to_nup_dlc(paths, output, verify=verify, **options)
                     elif mode == MODES[2]:
                         outdir = Path(output)
                         if outdir.suffix.lower() == '.nsp':
@@ -309,7 +320,7 @@ class ExtractPanel(AmbientFrame):
                         result = nsp_extract.nsp_to_nsp(base_source, output, prod, title, update,
                                                         notify=notify, cancel=self.cancel_event)
                     elif mode == MODES[1]:
-                        result = nsp_extract.nsp_to_nup(base_source, output, **options)
+                        result = nsp_extract.nsp_to_nup(base_source, output, verify=verify, **options)
                     else:
                         result = nsp_extract.extract(base_source, output, **options)
                 self.events.put(('done', result))
@@ -349,8 +360,13 @@ class ExtractPanel(AmbientFrame):
                         self.append_log(f'Done · {data["files"]:,} files, {data["size"] / 1e9:.2f} GB · {ids}')
                     else:
                         kind = 'NSP' if self.last_output.suffix.lower() == '.nsp' else 'NUP'
-                        self.status.set(f'{kind} ready · {data["size"] / 1e9:.2f} GB')
-                        self.append_log(f'Done · {kind} · {data["size"] / 1e9:.2f} GB · {data.get("title_id", dlc_ids)}')
+                        if kind == 'NUP' and 'verified' in data:
+                            vlabel = 'verified' if data['verified'] else 'verification skipped'
+                            self.status.set(f'{kind} ready · {data["size"] / 1e9:.2f} GB · {vlabel}')
+                            self.append_log(f'Done · {kind} · {data["size"] / 1e9:.2f} GB · {data.get("title_id", dlc_ids)} · {vlabel}')
+                        else:
+                            self.status.set(f'{kind} ready · {data["size"] / 1e9:.2f} GB')
+                            self.append_log(f'Done · {kind} · {data["size"] / 1e9:.2f} GB · {data.get("title_id", dlc_ids)}')
                         for item in dlcs:
                             self.append_log(f'DLC {item["title_id"]} v{item["version"]}: {item.get("files", 0):,} files')
                     for warning in data.get('warnings', []):

@@ -309,6 +309,25 @@ class PlaintextTests(unittest.TestCase):
             self.assertEqual((root / 'check' / 'base' / 'romfs' / 'dir' / 'two.bin').read_bytes(),
                              (romfs / 'dir' / 'two.bin').read_bytes())
 
+    def test_nsp_to_nup_skip_verify_and_cli_flag(self):
+        import nup_format
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            nsp, _, _, prod = encrypted_nsp(root)
+            out1 = root / 'api-skip.nup'
+            with patch.object(nup_format.Archive, 'verify', side_effect=AssertionError('verify must not run')):
+                res1 = nx.nsp_to_nup(nsp, out1, prod_keys=prod, verify=False)
+            self.assertFalse(res1['verified'])
+            with nup_format.Archive(out1) as arch:
+                self.assertTrue(arch.verify()['verified'])
+
+            out2 = root / 'cli-skip.nup'
+            with patch.object(nup_format.Archive, 'verify', side_effect=AssertionError('verify must not run')):
+                rc = nx.cli_main(['--input', str(nsp), '--output', str(out2),
+                                  '--prod-keys', str(prod), '--to-nup', '--skip-verify'])
+            self.assertEqual(rc, 0)
+            self.assertEqual(out1.read_bytes(), out2.read_bytes())
+
     def test_ncz_spool_uses_output_disk(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

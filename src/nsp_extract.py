@@ -1700,7 +1700,7 @@ def nsp_to_nsp_dlc(path, output_dir, prod_keys=None, title_keys=None,
 
 def nsp_to_nup(path, output, prod_keys=None, title_keys=None, update=None, dlc=(),
                exefs=True, romfs=True, control=True, dlc_romfs=True,
-               notify=lambda *a: None, cancel=None):
+               verify=True, notify=lambda *a: None, cancel=None):
     """Decrypt a retail NSP straight into a NUP, using the existing folder packer.
 
     Files stream straight from the decrypted NCA views into the NUP packer: no
@@ -1748,7 +1748,7 @@ def nsp_to_nup(path, output, prod_keys=None, title_keys=None, update=None, dlc=(
             notify(stage, 2 + value * 0.98)
 
         # Raw payloads: level 0 keeps every file uncompressed in the NUP.
-        result = nup_format.pack(packages, output, level=0, notify=packing, cancel=cancel)
+        result = nup_format.pack(packages, output, level=0, verify=verify, notify=packing, cancel=cancel)
         result['title_id'] = f'{title_id:016X}'
         return result
     finally:
@@ -1882,6 +1882,7 @@ def cli_main(argv):
     parser.add_argument('--no-dlc', action='store_true')
     parser.add_argument('--to-nup', action='store_true', help='Pack the decrypted snapshot into a .NUP instead of a folder.')
     parser.add_argument('--to-nsp', action='store_true', help='Build a plaintext NSP Box .nsp instead of a folder.')
+    parser.add_argument('--skip-verify', action='store_true', help='Skip reading back the built .NUP to verify file SHA-256 hashes.')
     args = parser.parse_args(argv)
     options = dict(prod_keys=args.prod_keys, title_keys=args.title_keys, update=args.update, dlc=args.dlc,
                    exefs=not args.no_exefs, romfs=not args.no_romfs,
@@ -1903,13 +1904,14 @@ def cli_main(argv):
         paths = [str(args.input)] + [str(p) for p in args.dlc]
         if args.to_nup:
             result = nsp_to_nup_dlc(paths, args.output,
-                                     prod_keys=args.prod_keys, title_keys=args.title_keys)
+                                     prod_keys=args.prod_keys, title_keys=args.title_keys,
+                                     verify=not args.skip_verify)
         else:
             result = extract_dlc(paths, args.output,
                                   prod_keys=args.prod_keys, title_keys=args.title_keys)
     elif args.to_nup:
         options.pop('dlc', None)
-        result = nsp_to_nup(args.input, args.output, **options)
+        result = nsp_to_nup(args.input, args.output, verify=not args.skip_verify, **options)
     elif args.to_nsp:
         result = nsp_to_nsp(args.input, args.output, prod_keys=args.prod_keys,
                             title_keys=args.title_keys, update=args.update)

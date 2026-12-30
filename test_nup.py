@@ -225,4 +225,37 @@ class NupTests(unittest.TestCase):
         self.assertTrue(src2.exists())
         self.assertEqual(dst.read_bytes(),payload)
 
+    def test_verify_reads_in_ascending_offset_order_and_reuses_single_handle(self):
+        path=self.pack()
+        with nf.Archive(path) as a:
+            order=[]
+            orig=a.file_chunks
+            def tracked(index):
+                order.append(a.files[index][2])
+                return orig(index)
+            opens=0
+            real_open=Path.open
+            def counted_open(p,*args,**kw):
+                nonlocal opens
+                if p==path:
+                    opens+=1
+                return real_open(p,*args,**kw)
+            with patch.object(a,'file_chunks',side_effect=tracked), \
+                 patch.object(Path,'open',counted_open):
+                result=a.verify(workers=1)
+            self.assertTrue(result['verified'])
+            self.assertEqual(opens,1)
+            self.assertEqual(order,sorted(order))
+            # Check _is_rotational resolves worker count safely.
+            with patch.object(nf,'_is_rotational',return_value=True), \
+                 patch.dict(os.environ,{},clear=False):
+                os.environ.pop('NSPBOX_VERIFY_WORKERS',None)
+                self.assertEqual(a._resolve_verify_workers(None),1)
+            with patch.object(nf,'_is_rotational',return_value=False), \
+                 patch.dict(os.environ,{},clear=False):
+                os.environ.pop('NSPBOX_VERIFY_WORKERS',None)
+                self.assertEqual(a._resolve_verify_workers(None),min(4,max(1,os.cpu_count() or 1)))
+            with patch.dict(os.environ,{'NSPBOX_VERIFY_WORKERS':'2'}):
+                self.assertEqual(a._resolve_verify_workers(None),2)
+
 if __name__=='__main__':unittest.main()

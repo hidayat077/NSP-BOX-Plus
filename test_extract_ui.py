@@ -115,6 +115,39 @@ class ExtractInterfaceTests(unittest.TestCase):
             archive.verify()
         self.assertFalse(self.errors)
 
+    def test_verify_checkbox_state_by_mode_and_forwards_skip(self):
+        nsp, _, _, prod = encrypted_nsp(self.root)
+        p = self.app.extract_panel
+        self.assertTrue(p.verify.get())
+        self.assertFalse(p.verify_check.enabled)
+
+        p.mode.set(MODES[1])
+        self.pump()
+        self.assertTrue(p.verify_check.enabled)
+
+        p.mode.set(MODES[2])
+        self.pump()
+        self.assertFalse(p.verify_check.enabled)
+
+        p.mode.set(DLC_NUP_MODE)
+        self.pump()
+        self.assertTrue(p.verify_check.enabled)
+
+        p.input.set(str(nsp))
+        p.prod_keys.set(str(prod))
+        p.mode.set(MODES[1])
+        p.verify.set(False)
+        self.pump()
+        output = Path(p.output.get())
+        with patch.object(nup_format.Archive, 'verify', side_effect=AssertionError('verify must not run')):
+            p.start()
+            self.until(lambda: not p.busy)
+        self.assertIn('verification skipped', p.status.get())
+        self.assertTrue(output.is_file())
+        with nup_format.Archive(output) as archive:
+            self.assertTrue(archive.verify()['verified'])
+        self.assertFalse(self.errors)
+
 
 if __name__ == '__main__':
     unittest.main()
